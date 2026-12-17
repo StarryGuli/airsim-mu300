@@ -1,0 +1,36 @@
+#!/bin/sh
+# Only called by complete setup or explicit service startup. No kernel updates.
+set -eu
+umask 077
+base=/usr/lib/airsim/audio618
+export PATH="$base/bin:/usr/lib/airsim/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/mu300/bin:/opt/mu300/busybox-bin"
+unset MU300_AUDIO_ANY_BUILD MU300_KREL MU300_KCONFIG MU300_AUDIO_DIR MU300_LIB_MODULES
+unset MU300_AGDSP_DDR32 MU300_AGDSP_DSPBIN MU300_AGDSP_FW
+fail() { echo "AirSIM 6.18.67: $*" >&2; exit 1; }
+[ "$(uname -r)" = 6.18.67 ] || fail 'Kernel mismatch'
+/usr/lib/airsim/audio-preflight
+[ "$(sha256sum "$base/manifest" | cut -d' ' -f1)" = 9af26cbc5ffdb877f358c9fce5c0305dd601df452db8499220114075b901ce0e ] || fail 'Manifest mismatch'
+(cd "$base" && sha256sum -c manifest >/dev/null) || fail 'Private audio files differ'
+set -- "$base"/modules/6.18.67/*.ko
+[ "$#" = 25 ] || fail 'Unexpected module set'
+for tool in amixer arecord aplay modprobe insmod; do command -v "$tool" >/dev/null || fail "Missing $tool"; done
+for blob in agdsp.bin audio_structure dsp_vbc cvs; do
+ [ -s "/lib/firmware/$blob" ] || fail "Missing $blob"
+done
+dsp=$base/bin/mu300-audio-dsp
+[ "$("$dsp" drivers)" = "$base/modules/6.18.67" ] || fail 'Wrong driver directory'
+if [ -d /sys/module/audio_mem ] && [ ! -f /run/airsim-618-reserved ]; then
+ fail 'Audio drivers from another owner are already loaded'
+fi
+if [ -x /etc/init.d/mu300-voice ]; then /etc/init.d/mu300-voice stop; fi
+"$dsp" reserve
+[ "$(cat /sys/module/audio_reserve/parameters/missing)" = 0 ] &&
+ [ "$(cat /sys/module/audio_reserve/parameters/ranges)" = '0xaf700000,0x300000;0xafa00000,0x600000' ] ||
+ fail 'Incomplete DSP reservation'
+touch /run/airsim-618-reserved
+if [ ! -f /run/airsim-618-prepared ]; then
+ timeout 80 "$dsp" start
+fi
+grep -q sprdphone /proc/asound/cards && grep -q FE_ST_VOICE_PCM_P /proc/asound/pcm &&
+ grep -q FE_ST_DUMP /proc/asound/pcm || fail 'Voice card or PCM endpoints unavailable'
+touch /run/airsim-618-prepared

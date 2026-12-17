@@ -38,3 +38,11 @@ Release distribution must include required licence texts, corresponding GPL
 source/build information, and the upstream AirSIM distribution notices.
 See SOURCES.md for exact snapshots, hashes, rebuild steps and the unavailable
 original audio build-kit limitation. Firmware is never included in the source bundle.
+
+## U30 Air 6.18.67
+
+Adapted from LittleNineTails/airsim-mu300-6.18 (PR #8). The kernel modules
+use the GPL-2.0 driver sources in heyzg/mu300-audio at f90c9767b2c6a565a54cff48a34e3267e1e091d9.
+The preserved third_party/mu300-audio-f90c976.tar.gz includes the original
+notices, LICENSE and kernel/COPYING. See contrib/airsim-mu300-6.18 for the
+mu300-linux build reference and DSP-only reservation change.

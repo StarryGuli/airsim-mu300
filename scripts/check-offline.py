@@ -40,7 +40,7 @@ for script in ['fetch-deps.sh','fetch-sources.sh','fetch-firmware.sh','build.sh'
 run(['python3','scripts/fetch-kernel-updater-fixtures.py'])
 run(['python3','scripts/preserved-sources.py','plugin-vendor',str(project),'--module',str(project)])
 run(['go','test','-race','./...']);run(['go','vet','./...'])
-for script in ['preservation.test.py','fetch-firmware.test.py','complete-install.test.py']:
+for script in ['preservation.test.py','fetch-firmware.test.py','complete-install.test.py','audio618.test.py']:
  run(['python3','scripts/'+script])
 run(['node','--test',*sorted(str(p.relative_to(project)) for p in (project/'scripts').glob('*.test.mjs'))])
 agent=Path(subprocess.check_output(['sh','scripts/prepare-agent.sh'],cwd=project,env=env,text=True).strip())/'module/module-agent'

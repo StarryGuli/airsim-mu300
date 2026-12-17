@@ -226,6 +226,13 @@ class Profile(Setup):
     def profile(self, kernel='5.4.254-gb50db5b6224c', calls='OK', config='CONFIG_FIXTURE=y\n'):
         source = (ROOT / 'packaging/openwrt/audio-preflight').read_text()
         source = source.replace('1057cb97e0d2d7f26816e8bf7841faac1153833a01d4893cdc196b75ae6356b3', sha(b'CONFIG_FIXTURE=y\n'))
+        if kernel == '6.18.67':
+            import json
+            audit = json.loads((ROOT/'contrib/airsim-mu300-6.18/audit.json').read_text())
+            source = source.replace(audit['config_sha256'], sha(b'CONFIG_FIXTURE=y\n'))
+            source = source.replace(audit['proc_version_sha256'], sha(b'fixture'))
+            for name, digest in audit['providers'].items():
+                source = source.replace(digest, sha(name.encode()))
         source = self.redirect(source)
         source = re.sub(r'^export PATH=.*$', 'export PATH="' + str(self.root / 'mock') + ':$PATH"', source, flags=re.M)
         self.write('/preflight', source)

@@ -303,9 +303,52 @@ func syncKernelDir(name string) error {
 	return f.Sync()
 }
 
+func supports618Updater(b []byte) bool {
+	switch updater73Info(b).SHA256 {
+	case legacyUpdaterSHA, native73UpdaterSHA, patched73UpdaterSHA, dspUpdaterSHA:
+		return true
+	}
+	return false
+}
+
+// Pin the complete decompressed tar, including the LK stub, ramdisk, metadata,
+// modules and all padding. A stock or differently patched 6.18.67 cannot pass.
+func verify618Bundle(f *os.File, expected string) error {
+	if _, err := f.Seek(0, 0); err != nil {
+		return err
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, kernelBundleLimit+1))
+	if err != nil || n > kernelBundleLimit || fmt.Sprintf("%x", h.Sum(nil)) != expected {
+		return errors.New("内核包 SHA-256 不匹配")
+	}
+	if _, err = f.Seek(0, 0); err != nil {
+		return err
+	}
+	z, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer z.Close()
+	h.Reset()
+	n, err = io.Copy(h, io.LimitReader(z, 256<<20))
+	if err != nil || n >= 256<<20 || fmt.Sprintf("%x", h.Sum(nil)) != dspTarSHA {
+		return errors.New("需要指定的 6.18.67 U30 Air DSP 预留内核包")
+	}
+	return nil
+}
+
 func kernel73CLI(mode, data string, input io.Reader, output io.Writer) error {
+	return kernelCLI(mode, data, input, output, false)
+}
+
+func kernelCLI(mode, data string, input io.Reader, output io.Writer, dsp bool) error {
+	series, verify := "7.3", verify73Bundle
+	if dsp {
+		series, verify = "6.18", verify618Bundle
+	}
 	if mode != "check" && mode != "apply" {
-		return errors.New("用法：--kernel-7-3 check|apply（JSON 请求从标准输入读取）")
+		return errors.New("用法：check|apply（JSON 请求从标准输入读取）")
 	}
 	if os.Geteuid() != 0 {
 		return errors.New("请通过设备 SSH 以 root 执行")
@@ -321,9 +364,16 @@ func kernel73CLI(mode, data string, input io.Reader, output io.Writer) error {
 	if err != nil {
 		return errors.New("无法读取原生更新器")
 	}
-	patched, err := updater73Copy(b)
-	if err != nil {
-		return err
+	patched := b
+	if dsp {
+		if v.Release != dspRelease || !supports618Updater(b) {
+			return errors.New("6.18.67 需要 v2026.12.08.1 和已审核的原生更新器")
+		}
+	} else {
+		patched, err = updater73Copy(b)
+		if err != nil {
+			return err
+		}
 	}
 	a := deviceAdmin{root: "/", data: data, run: commandDevice}
 	device, err := a.call(5, "/opt/mu300/bin/mu300-device")
@@ -336,10 +386,10 @@ func kernel73CLI(mode, data string, input io.Reader, output io.Writer) error {
 	}
 	defer f.Close()
 	if mode == "check" {
-		if err = verify73Bundle(f, v.SHA256); err != nil {
+		if err = verify(f, v.SHA256); err != nil {
 			return err
 		}
-		fmt.Fprintln(output, "7.3 更新器与 U30 包检查通过；未写入内核，音频与启动仍待实机验证。")
+		fmt.Fprintln(output, series+" 更新器与 U30 包检查通过；未写入内核，音频与启动仍待实机验证。")
 		return nil
 	}
 	lock, err := managementLock(data, true)
@@ -355,12 +405,12 @@ func kernel73CLI(mode, data string, input io.Reader, output io.Writer) error {
 	}
 	// Use a private immutable snapshot of the verified payload during the native
 	// operation. The operator's local package remains intact.
-	dir, err := os.MkdirTemp("/mnt/mu300-disk/pkg", ".airsim-kernel73-")
+	dir, err := os.MkdirTemp("/mnt/mu300-disk/pkg", ".airsim-kernel-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	bundle := filepath.Join(dir, "mu300-kernel-7.3.tar.gz")
+	bundle := filepath.Join(dir, "mu300-kernel-"+series+".tar.gz")
 	dest, err := os.OpenFile(bundle, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err != nil {
 		return err
@@ -373,7 +423,7 @@ func kernel73CLI(mode, data string, input io.Reader, output io.Writer) error {
 	if err = dest.Sync(); err != nil {
 		return err
 	}
-	if err = verify73Bundle(dest, v.SHA256); err != nil {
+	if err = verify(dest, v.SHA256); err != nil {
 		return err
 	}
 	updater := filepath.Join(dir, "mu300-update")
@@ -384,10 +434,12 @@ func kernel73CLI(mode, data string, input io.Reader, output io.Writer) error {
 	if err = a.idle(); err != nil {
 		return err
 	}
-	if err = persist73Updater(nativeUpdater, "/mnt/mu300-disk/extra/airsim/kernel-updater", b, patched); err != nil {
-		return err
+	if !dsp {
+		if err = persist73Updater(nativeUpdater, "/mnt/mu300-disk/extra/airsim/kernel-updater", b, patched); err != nil {
+			return err
+		}
 	}
-	cmd := exec.Command("/bin/sh", updater, "kernel", "7.3")
+	cmd := exec.Command("/bin/sh", updater, "kernel", series)
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin:/opt/mu300/bin:/opt/mu300/busybox-bin", "LANG=C", "MU300_RELEASE=" + v.Release, "MU300_KERNEL_BUNDLE=" + bundle}
 	cmd.Stdin = nil
 	cmd.Stdout = output
@@ -397,6 +449,6 @@ func kernel73CLI(mode, data string, input io.Reader, output io.Writer) error {
 	if err = cmd.Run(); err != nil {
 		return errors.New("原生内核更新未成功；请查看输出，勿自动重试或重启")
 	}
-	fmt.Fprintln(output, "7.3 内核写入流程已结束；没有重启。请先检查原生结果与回退信息，再单独安排启动和音频验收。")
+	fmt.Fprintln(output, series+" 内核写入流程已结束；没有重启。请先检查原生结果与回退信息，再单独安排启动和音频验收。")
 	return nil
 }

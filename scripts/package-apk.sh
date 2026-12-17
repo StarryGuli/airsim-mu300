@@ -25,6 +25,22 @@ if [ "${AIRSIM_COMPLETE_INSTALL:-1}" = 1 ]; then
  [ "$(shasum -a 256 "$AUDIO_BUNDLE" | cut -d' ' -f1)" = 5af9b2dd888905b453b61273668736c24e1dd67b821d5fdb5a59c807a0134af3 ] || { echo 'Audio bundle hash mismatch' >&2; exit 1; }
  mkdir -p "$STAGE/usr/lib/airsim/deps"
  cp "$AUDIO_BUNDLE" "$STAGE/usr/lib/airsim/deps/airsim-audio-0.1.0-r16.tar.gz"
+ # Signed, private 6.18.67 tree. Reuse the guarded R16 userspace only.
+ DSP="$STAGE/usr/lib/airsim/audio618"
+ MODULES="$HERE/third_party/audio-6.18.67.tar.gz"
+ [ "$(shasum -a 256 "$MODULES" | cut -d' ' -f1)" = 1b041a4eb3b641932fea25091003c8d69a1f85a7e0faa7f0c60d3e82af8acb9b ] || exit 1
+ cp "$MODULES" "$STAGE/usr/lib/airsim/deps/"
+ mkdir -p "$DSP/modules/6.18.67"
+ tar -xzf "$MODULES" --strip-components=1 -C "$DSP/modules/6.18.67"
+ tar -xzf "$AUDIO_BUNDLE" -C "$DSP" ./bin/ctlset ./bin/pcmhost ./bin/mu300-audio-dsp ./bin/mu300-voice ./bin/mu300-hfp
+ SOURCE618="$HERE/third_party/mu300-audio-f90c976.tar.gz"
+ [ "$(shasum -a 256 "$SOURCE618" | cut -d' ' -f1)" = 1a90700c4152aabeeafedda292c0b0031a27d6045d3d444347fb932481dc05be ] || exit 1
+ mkdir -p "$STAGE/usr/share/doc/airsim"
+ tar -xOf "$SOURCE618" mu300-audio-f90c9767b2c6a565a54cff48a34e3267e1e091d9/LICENSE > "$STAGE/usr/share/doc/airsim/mu300-audio-618-LICENSE"
+ cp "$HERE/contrib/airsim-mu300-6.18/manifest" "$DSP/"
+ (cd "$DSP" && shasum -a 256 -c manifest >/dev/null)
+ cp "$HERE/packaging/openwrt/prepare-618" "$STAGE/usr/lib/airsim/"
+ chmod 755 "$STAGE/usr/lib/airsim/prepare-618" "$DSP"/bin/*
  # Offline recovery copy comes only from the fixed public upstream archive/cache.
  FIRMWARE=$(sh "$HERE/scripts/fetch-firmware.sh")
  cp "$FIRMWARE" "$STAGE/usr/lib/airsim/deps/agdsp.bin"

@@ -18,6 +18,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"airsim.local/mu300/internal/audio"
 )
 
 const updateKeySHA = "0ce703e76ea4b702194c54b90534d7127874bb38ecda17f7ed6b1add2d2cf1de"
@@ -216,7 +218,7 @@ func updatePreflight(ctx context.Context) error {
 	if e = validateUpdateIdle(clcc, sms); e != nil {
 		return e
 	}
-	return validateUpdatePlatform(ctx, runUpdateCommand, exec.LookPath)
+	return validateUpdatePlatform(ctx, runUpdateCommand, func(name string) (string, error) { return exec.LookPath(audio.SceneTool(name)) })
 }
 
 func nativeSMSUpdateIdle(ctx context.Context, run func(context.Context, string, ...string) ([]byte, error)) error {

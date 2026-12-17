@@ -3,6 +3,11 @@
 set -eu
 export PATH="/usr/lib/airsim/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/mu300/bin:/opt/mu300/busybox-bin"
 STATE=/mnt/mu300-disk/extra/.airsim-complete-install
+is618=0
+if [ "$(uname -r)" = 6.18.67 ]; then
+ is618=1
+ STATE=$STATE-6.18.67
+fi
 EXT=/mnt/mu300-disk/extra/airsim-audio
 BUNDLE=/usr/lib/airsim/deps/airsim-audio-0.1.0-r16.tar.gz
 BUNDLE_SHA=5af9b2dd888905b453b61273668736c24e1dd67b821d5fdb5a59c807a0134af3
@@ -35,6 +40,8 @@ case ${1:---status} in
  --install|--resume) mode=$1 ;;
  *) fail 'Usage: audio-setup --install | --resume | --status' ;;
 esac
+# A 5.4 pending reboot must never initialize a different kernel.
+if [ "$is618" = 1 ] && [ "$mode" = --resume ]; then exit 0; fi
 if ! /usr/lib/airsim/audio-preflight; then
  [ ! -d "$STATE" ] || [ -L "$STATE" ] || state failed
  fail 'Preflight failed; audio setup did not run'
@@ -61,24 +68,7 @@ cleanup() {
  rmdir "$STATE/lock"
 }
 trap cleanup EXIT
-if [ "$mode" = --install ]; then
- [ "$(sha256sum "$BUNDLE" | cut -d' ' -f1)" = "$BUNDLE_SHA" ] || fail 'Bundled audio digest mismatch'
- work=$(mktemp -d /tmp/airsim-audio-setup.XXXXXX)
- tar -xzf "$BUNDLE" -C "$work"
- (cd "$work" && sha256sum -c manifest >/dev/null) || fail 'Audio manifest check failed'
- if [ -d "$EXT" ]; then
-  [ ! -L "$EXT" ] || fail 'Refusing linked audio extension'
-  # Reuse the earlier tested recovery only when all executable/module inputs
-  # match. Never overwrite an unknown extension or the user's prepare override.
-  for name in bin/pcmhost bin/ctlset bin/mu300-hfp bin/mu300-voice bin/mu300-audio-dsp integration/prepare integration/airsim-audio-reserve; do
-   cmp -s "$work/$name" "$EXT/$name" || fail 'Existing audio extension differs; preserved for review'
-  done
-  for file in "$work"/modules/*/*; do
-   relative=${file#"$work"/}
-   cmp -s "$file" "$EXT/$relative" || fail 'Existing audio module differs; preserved for review'
-  done
-  cmp -s /etc/airsim/prepare.local "$work/integration/prepare" || fail 'Custom prepare override differs; preserved for review'
- else
+ensure_firmware() {
   # Preserve existing firmware. The candidate carries a verified copy from the
   # pinned upstream repository, never a firmware file extracted from a device.
   if [ ! -s "$FW" ]; then
@@ -105,6 +95,38 @@ if [ "$mode" = --install ]; then
    printf '%s\n' "$FW_SHA" > "$STATE/downloaded-firmware.sha256"
    printf '%s\n' "$fw_source" > "$STATE/firmware-source"
   fi
+}
+if [ "$is618" = 1 ]; then
+ # No 5.4 staging, vendor link replacement or boot writes on this profile.
+ [ "$(sha256sum /usr/lib/airsim/deps/audio-6.18.67.tar.gz | cut -d' ' -f1)" = 1b041a4eb3b641932fea25091003c8d69a1f85a7e0faa7f0c60d3e82af8acb9b ] || fail '6.18.67 audio digest mismatch'
+ work=$(mktemp -d /tmp/airsim-audio-setup.XXXXXX)
+ ensure_firmware
+ state preparing
+ /usr/lib/airsim/prepare-618
+ state ready
+ /etc/init.d/airsim enable
+ echo '6.18.67 DSP preparation passed. No kernel or boot selection was changed.'
+ exit 0
+fi
+if [ "$mode" = --install ]; then
+ [ "$(sha256sum "$BUNDLE" | cut -d' ' -f1)" = "$BUNDLE_SHA" ] || fail 'Bundled audio digest mismatch'
+ work=$(mktemp -d /tmp/airsim-audio-setup.XXXXXX)
+ tar -xzf "$BUNDLE" -C "$work"
+ (cd "$work" && sha256sum -c manifest >/dev/null) || fail 'Audio manifest check failed'
+ if [ -d "$EXT" ]; then
+  [ ! -L "$EXT" ] || fail 'Refusing linked audio extension'
+  # Reuse the earlier tested recovery only when all executable/module inputs
+  # match. Never overwrite an unknown extension or the user's prepare override.
+  for name in bin/pcmhost bin/ctlset bin/mu300-hfp bin/mu300-voice bin/mu300-audio-dsp integration/prepare integration/airsim-audio-reserve; do
+   cmp -s "$work/$name" "$EXT/$name" || fail 'Existing audio extension differs; preserved for review'
+  done
+  for file in "$work"/modules/*/*; do
+   relative=${file#"$work"/}
+   cmp -s "$file" "$EXT/$relative" || fail 'Existing audio module differs; preserved for review'
+  done
+  cmp -s /etc/airsim/prepare.local "$work/integration/prepare" || fail 'Custom prepare override differs; preserved for review'
+ else
+  ensure_firmware
   "$work/integration/stage-device.sh" --check "$work"
   state staging
   printf '%s\n' "$boot_id" > "$STATE/staged-boot"

@@ -18,6 +18,12 @@ import (
 
 const verifiedAudioKernel = "5.4.254-gb50db5b6224c"
 const verifiedAudioConfig = "1057cb97e0d2d7f26816e8bf7841faac1153833a01d4893cdc196b75ae6356b3"
+const dspKernel = "6.18.67"
+const dspConfig = "10d31850767b06e6fb7d5f115ad780efecfe7ef45eeebceff750d383e4a6a906"
+const dspBannerSHA = "2574a127c73d97af651d4b7af6b0b01254ff1d359ad2cbdd417ca568b2101be5"
+const dspRelease = "v2026.12.08.1"
+const dspTarSHA = "3f5e755205af328e68ea7b8b55192be0868177487aeeebb2cc617da46780909b"
+const dspUpdaterSHA = "83e3b6f9189d7aa8489acfcaf058b4ac0641c8f54b7ae8df644ce4199fcfa7d9"
 const audioModulesDir = "/mnt/mu300-disk/extra/airsim-audio/modules"
 
 type kernelChoice struct {
@@ -48,6 +54,7 @@ type kernelInventory struct {
 	Choices            []kernelChoice    `json:"choices"`
 	Bundles            []kernelBundle    `json:"bundles"`
 	Audio              []audioInventory  `json:"audio"`
+	Updater618         bool              `json:"updater_618"`
 	Updater73          kernelUpdaterInfo `json:"updater_73"`
 }
 
@@ -104,13 +111,16 @@ func kernelConfigDigest(path string) string {
 }
 
 func audioProfileStatus(kernel, config string) string {
-	if kernel != verifiedAudioKernel {
+	expected := verifiedAudioConfig
+	if kernel == dspKernel {
+		expected = dspConfig
+	} else if kernel != verifiedAudioKernel {
 		return "unsupported_kernel"
 	}
 	if config == "" {
 		return "config_unknown"
 	}
-	if config != verifiedAudioConfig {
+	if config != expected {
 		return "config_mismatch"
 	}
 	return "profile_match"
@@ -216,7 +226,7 @@ func inspectKernel(root string) kernelInventory {
 		ReservationMissing: read("/sys/module/audio_reserve/parameters/missing"),
 		Choices: []kernelChoice{
 			{"5.4", "本项目仅验证 5.4.254-gb50db5b6224c 与指定配置；不能按 5.4 大版本判断。"},
-			{"6.18", "参考项目提供 6.18.60 音频扩展；本项目尚未提供或验收。"},
+			{"6.18", "6.18.67 实验版 · 仅 U30 Air 和 v2026.12.08.1 专用 DSP 内核包。原版 6.18 及 6.18.60 均不适用。"},
 			{"7.3", "参考项目提供 7.3.1 音频扩展；本项目尚未提供或验收。"},
 		}, Bundles: []kernelBundle{}, Audio: []audioInventory{},
 	}
@@ -227,12 +237,27 @@ func inspectKernel(root string) kernelInventory {
 	r.OK = true
 	if b, err := limitedFile(path(nativeUpdater), 1024*1024); err == nil {
 		r.Updater73 = updater73Info(b)
+		r.Updater618 = supports618Updater(b)
 	} else {
 		r.Updater73.Status = "missing"
 	}
 	r.ConfigSHA256 = kernelConfigDigest(path("/proc/config.gz"))
 	r.ProfileStatus = audioProfileStatus(r.Kernel, r.ConfigSHA256)
-	if st, err := os.Stat(path("/usr/lib/airsim/deps/airsim-audio-0.1.0-r16.tar.gz")); err == nil {
+	bundle := "airsim-audio-0.1.0-r16.tar.gz"
+	moduleDir := audioModulesDir
+	if r.Kernel == dspKernel {
+		bundle = "audio-6.18.67.tar.gz"
+		moduleDir = "/usr/lib/airsim/audio618/modules"
+		if r.ProfileStatus == "profile_match" {
+			banner, err := limitedFile(path("/proc/version"), 4096)
+			if err != nil || fmt.Sprintf("%x", sha256.Sum256(banner)) != dspBannerSHA {
+				r.ProfileStatus = "dsp_image_mismatch"
+			} else {
+				r.ProfileStatus = "dsp_candidate"
+			}
+		}
+	}
+	if st, err := os.Lstat(path("/usr/lib/airsim/deps/" + bundle)); err == nil {
 		r.BundledAudio = st.Mode().IsRegular() && st.Size() > 0
 	}
 	for _, dir := range []string{"/mnt/mu300-disk/pkg", "/tmp"} {
@@ -251,12 +276,12 @@ func inspectKernel(root string) kernelInventory {
 			break
 		}
 	}
-	entries, _ := os.ReadDir(path(audioModulesDir))
+	entries, _ := os.ReadDir(path(moduleDir))
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
-		r.Audio = append(r.Audio, inspectAudioDirectory(path(audioModulesDir+"/"+entry.Name()), entry.Name(), r.Kernel, r.ConfigSHA256))
+		r.Audio = append(r.Audio, inspectAudioDirectory(path(moduleDir+"/"+entry.Name()), entry.Name(), r.Kernel, r.ConfigSHA256))
 		if len(r.Audio) >= 16 {
 			break
 		}

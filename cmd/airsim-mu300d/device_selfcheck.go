@@ -34,8 +34,13 @@ func catalogProfiles() []audioCatalogProfile {
 func (a *deviceAdmin) audioCatalog() (map[string]any, error) {
 	kernel := inspectKernel(a.root)
 	profiles := []map[string]any{}
+	dspEligible := false
+	if kernel.ProfileStatus == "dsp_candidate" {
+		model, err := a.call(5, "/opt/mu300/bin/mu300-device")
+		dspEligible = err == nil && strings.TrimSpace(string(model)) == "u30air"
+	}
 	for _, p := range catalogProfiles() {
-		eligible := p.Available && kernel.Kernel == p.Kernel && kernel.ConfigSHA256 == p.Config
+		eligible := p.Available && kernel.Kernel == p.Kernel && kernel.ConfigSHA256 == p.Config && (p.Kernel != dspKernel || dspEligible)
 		bundleOK := false
 		if eligible {
 			b, e := limitedFile(a.path("/usr/lib/airsim/deps/"+p.Bundle), 64<<20)
@@ -58,6 +63,9 @@ func (a *deviceAdmin) audioInstall(id string) (map[string]any, error) {
 		return nil, errors.New("该音频组合未完成 ABI 验证，禁止安装")
 	}
 	k := inspectKernel(a.root)
+	if selected.Kernel == dspKernel && k.ProfileStatus != "dsp_candidate" {
+		return nil, errors.New("需要匹配的 U30 Air DSP 预留内核")
+	}
 	if k.Kernel != selected.Kernel || k.ConfigSHA256 != selected.Config {
 		return nil, errors.New("运行内核或配置与音频构建不匹配")
 	}
@@ -68,7 +76,11 @@ func (a *deviceAdmin) audioInstall(id string) (map[string]any, error) {
 	if _, e = a.call(15, "/usr/lib/airsim/audio-preflight"); e != nil {
 		return nil, errors.New("音频预检失败，未开始安装")
 	}
-	if _, e = a.call(100, "/usr/lib/airsim/audio-setup", "--install"); e != nil {
+	seconds := 100
+	if selected.Kernel == dspKernel {
+		seconds = 135 // Firmware fallback, two idle checks and bounded DSP startup.
+	}
+	if _, e = a.call(seconds, "/usr/lib/airsim/audio-setup", "--install"); e != nil {
 		return nil, errors.New("音频准备未完成，请检查维护状态；不会自动重试或重启")
 	}
 	state, e := a.call(5, "/usr/lib/airsim/audio-setup", "--status")
@@ -87,7 +99,7 @@ func (a *deviceAdmin) selfcheck() map[string]any {
 		checks = append(checks, map[string]any{"name": name, "passed": ok, "detail": detail, "repairable": repair})
 	}
 	k := inspectKernel(a.root)
-	add("内核与构建配置", k.ProfileStatus == "profile_match", k.Kernel+" / "+k.ProfileStatus, false)
+	add("内核与构建配置", k.ProfileStatus == "profile_match" || k.ProfileStatus == "dsp_candidate", k.Kernel+" / "+k.ProfileStatus, false)
 	for _, p := range []string{"/usr/lib/airsim/airsim-agent", "/usr/lib/airsim/airsim-mu300d", "/usr/libexec/rpcd/airsim", "/etc/init.d/airsim", "/usr/lib/airsim/prepare"} {
 		s, e := os.Stat(a.path(p))
 		add(p, e == nil && s.Mode().IsRegular() && s.Mode()&0111 != 0, "须由签名软件包提供；不从其他固件复制覆盖", false)

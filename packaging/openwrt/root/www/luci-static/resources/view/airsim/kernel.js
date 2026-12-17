@@ -7,6 +7,8 @@
 // This page only reads inventory and composes a command for manual review.
 var kernelStatus = rpc.declare({object:'airsim', method:'kernel_status', expect:{}, reject:true});
 var profileLabels = {
+ dsp_candidate: '6.18.67 DSP 候选构建匹配。准备音频前还会核对 U30 Air 机型、原厂模块和 9 MiB 预留。',
+ dsp_image_mismatch: '当前 6.18.67 内核构建不匹配。请使用带早期 DSP 预留的专用内核包。',
  profile_match: '内核及配置匹配已验证的 U30 Air 音频方案；仍需确认安装与实际声音。',
  unsupported_kernel: '当前内核没有本项目已验证的音频包。',
  config_unknown: '无法读取内核配置，不能确认音频包兼容性。',
@@ -24,11 +26,14 @@ function makeKernelCommand(state, series, tag, bundle, sha, mode) {
  if (!/^v[0-9][A-Za-z0-9._-]{0,63}$/.test(tag)) return '';
  if (!state.bundles.some(function(b){return b.path === bundle;}) || /[\r\n\x00-\x1f\x7f]/.test(bundle)) return '';
  if (!/^\/(mnt\/mu300-disk\/pkg|tmp)\/[^/]*kernel[^/]*\.tar\.gz$/.test(bundle)) return '';
- if (series === '7.3') {
-  if (!state.updater_73 || ['native','patched','patch_available'].indexOf(state.updater_73.status) < 0 || !/^[a-f0-9]{64}$/.test(sha || '')) return '';
+ if (series === '6.18' || series === '7.3') {
+  if (series === '6.18') {
+   if (state.updater_618 !== true || tag !== 'v2026.12.08.1' || !/^[a-f0-9]{64}$/.test(sha || '')) return '';
+  } else if (!state.updater_73 || ['native','patched','patch_available'].indexOf(state.updater_73.status) < 0 || !/^[a-f0-9]{64}$/.test(sha || '')) return '';
   var request = {release:tag,bundle:bundle,sha256:sha,confirm:mode === 'apply'};
-  return "printf '%s\\n' " + shellQuote(JSON.stringify(request)) + ' | /usr/lib/airsim/airsim-mu300d --kernel-7-3 ' + (mode === 'apply' ? 'apply' : 'check');
+  return "printf '%s\\n' " + shellQuote(JSON.stringify(request)) + ' | /usr/lib/airsim/airsim-mu300d --kernel-' + (series === '6.18' ? '6-18-67' : '7-3') + ' ' + (mode === 'apply' ? 'apply' : 'check');
  }
+ if (/6[.]18[.]67-dsp/i.test(bundle)) return '';
  return 'MU300_RELEASE=' + shellQuote(tag) + ' MU300_KERNEL_BUNDLE=' + shellQuote(bundle) + ' mu300-update kernel ' + shellQuote(series);
 }
 function kernelSeries(kernel) { var m = /^(\d+\.\d+)(?:\.|$)/.exec(kernel || ''); return m ? m[1] : ''; }
@@ -40,15 +45,15 @@ return baseclass.extend({
   var current = E('dd'), boot = E('dd'), installed = E('dd'), digest = E('dd'), bundled = E('dd'), reservation = E('dd'), updater = E('dd');
   var profile = E('p', {'class':'as-copy','role':'status'}), inventory = E('ul', {'class':'as-copy'});
   var selectedHint = E('p', {'class':'as-copy','role':'status'}), feedback = E('p', {'class':'as-caption','role':'status','aria-live':'polite'});
-  var target = E('select', {id:'as-kernel-target','class':'as-call-select',change:paint});
+  var target = E('select', {id:'as-kernel-target','class':'as-call-select',change:function(){mode.value='check';sha.value='';paint();}});
   target.appendChild(E('option',{value:''},'请选择目标内核'));
-  (state.choices || []).forEach(function(c){target.appendChild(E('option',{value:c.series},c.series));});
+  (state.choices || []).forEach(function(c){target.appendChild(E('option',{value:c.series},c.series === '6.18' ? '6.18.67 · U30 Air DSP（实验）' : c.series));});
   var runningSeries = kernelSeries(state.kernel);
   target.value = (state.choices || []).some(function(c){return c.series === runningSeries;}) ? runningSeries : '';
   var release = E('input', {id:'as-kernel-release','class':'as-dial-input',type:'text',maxlength:65,placeholder:'对应内核包的上游 Release 标签',input:paint});
   var sha = E('input', {id:'as-kernel-sha','class':'as-dial-input',type:'text',maxlength:64,placeholder:'从可信发布清单取得的 SHA-256',input:paint});
   var mode = E('select',{id:'as-kernel-action','class':'as-call-select',change:paint},[
-   E('option',{value:'check'},'只检查（默认）'),E('option',{value:'apply'},'写入 7.3 内核（不重启）')
+   E('option',{value:'check'},'只检查（默认）'),E('option',{value:'apply'},'写入目标内核（不重启）')
   ]);
   mode.value = 'check';
   // Do not infer a target release from the installed system's tag.
@@ -76,8 +81,8 @@ return baseclass.extend({
    var choice = (state.choices || []).find(function(c){return c.series === target.value;});
    selectedHint.textContent = choice ? choice.audio : '请选择目标版本；未知内核不会自动替你选择 5.4。';
    var value = pending ? '' : makeKernelCommand(state,target.value,release.value.trim(),bundle.value,sha.value.trim(),mode.value);
-   sha.disabled = mode.disabled = target.value !== '7.3';
-   command.textContent = value || '请选择目标内核、本机内核包及 Release 标签；7.3 还需已审查的更新器和可信 SHA-256。';
+   sha.disabled = mode.disabled = target.value !== '7.3' && target.value !== '6.18';
+   command.textContent = value || (target.value === '6.18' && !state.updater_618 ? '原生更新器未审查，6.18.67 命令已禁用。' : '请选择目标内核、本机内核包及 Release 标签；6.18.67 和 7.3 还需已审查的更新器和可信 SHA-256。');
    copy.disabled = !value;
   }
   function update() {
@@ -88,7 +93,7 @@ return baseclass.extend({
    digest.textContent = state.ok ? state.config_sha256 || '无法读取' : '未知';
    digest.style = 'overflow-wrap:anywhere;';
    profile.textContent = state.ok ? profileLabels[state.profile_status] || '兼容性未知' : state.error || '读取失败';
-   bundled.textContent = state.ok ? state.bundled_audio ? '检测到 R16 音频归档；安装时仍需校验固定哈希。' : '未检测到随包音频归档' : '未知';
+   bundled.textContent = state.ok ? state.bundled_audio ? (state.kernel === '6.18.67' ? '检测到 6.18.67 音频归档，准备时核验完整性。' : '检测到 R16 音频归档；安装时仍需校验固定哈希。') : '未检测到随包音频归档' : '未知';
    reservation.textContent = state.ok && state.reservation_missing !== '' && state.reservation_missing != null ? 'missing=' + state.reservation_missing + '（仅内存预留状态）' : '未读取到内存预留状态';
    inventory.replaceChildren();
    (state.audio || []).forEach(function(a){inventory.appendChild(E('li',{},a.directory + ' · ' + a.modules + ' 个模块 · ' + (audioLabels[a.status] || '未知状态')));});
@@ -97,7 +102,7 @@ return baseclass.extend({
    var picked = target.value;
    if (state.ok) {
     target.replaceChildren(E('option',{value:''},'请选择目标内核'));
-    (state.choices || []).forEach(function(c){target.appendChild(E('option',{value:c.series},c.series));});
+    (state.choices || []).forEach(function(c){target.appendChild(E('option',{value:c.series},c.series === '6.18' ? '6.18.67 · U30 Air DSP（实验）' : c.series));});
     target.value = (state.choices || []).some(function(c){return c.series === picked;}) ? picked : '';
    }
    var selected = bundle.value;
@@ -121,12 +126,12 @@ return baseclass.extend({
    E('section',{'class':'as-card'},[
     E('h3',{},'选择内核版本'),field('目标内核','as-kernel-target',target),selectedHint,
     field('上游 Release 标签','as-kernel-release',release),field('本机内核包','as-kernel-bundle',bundle),
-    field('7.3 内核包 SHA-256','as-kernel-sha',sha),field('7.3 操作','as-kernel-action',mode),
-    E('p',{'class':'as-caption'},'7.3 默认生成只检查命令。写入前请先关闭 AirSIM 服务；机型、包校验、通话空闲和原生回退保护仍会检查。7.3 音频尚未在 U30 验收。'),
+    field('内核包 SHA-256','as-kernel-sha',sha),field('6.18.67 / 7.3 操作','as-kernel-action',mode),
+    E('p',{'class':'as-caption'},'6.18.67 和 7.3 默认生成只检查命令。写入前请先关闭 AirSIM 服务；机型、包校验、通话空闲和原生回退保护仍会检查。7.3 音频尚未在 U30 验收。'),
     E('p',{'class':'as-caption'},'从 /mnt/mu300-disk/pkg/ 和 /tmp/ 列出内核归档。文件名和大小不代表内容匹配；请自行核对来源、校验值及目标硬件。'),
     command,copy,feedback,
     E('p',{'class':'as-copy'},'沿用参考项目的操作方式：页面只生成命令，切换需在 SSH 手动执行并安排重启。切换会修改系统内核，请先结束通话并备好回退包。'),
-    E('p',{'class':'as-caption'},'本页未引入其他内核的音频包；现有签名安装与内核配置校验继续生效。')
+    E('p',{'class':'as-caption'},'6.18.67 仅接受 v2026.12.08.1 专用 DSP 包。手动切换并重启后，在音频配件包中准备对应版本。')
    ])
   ]);
  }, handleSaveApply:null, handleSave:null, handleReset:null

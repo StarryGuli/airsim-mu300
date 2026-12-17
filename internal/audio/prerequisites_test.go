@@ -42,3 +42,16 @@ func TestBrokenVoiceSymlinkRejectsReadiness(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDSPToolIsolation(t *testing.T) {
+	for _, name := range []string{"/usr/bin/mu300-voice", "mu300-audio-dsp", "ctlset", "pcmhost"} {
+		if sceneTool("6.18.67", name) != "/usr/lib/airsim/audio618/bin/"+filepath.Base(name) {
+			t.Fatal(name)
+		}
+		for _, kernel := range []string{"5.4.254-gb50db5b6224c", "6.18.60", "6.18.67-custom", "7.3.1"} {
+			if sceneTool(kernel, name) != name {
+				t.Fatalf("changed %s path for %s", name, kernel)
+			}
+		}
+	}
+}

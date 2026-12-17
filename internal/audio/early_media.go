@@ -94,9 +94,9 @@ func startMU300EarlyCapture(ctx context.Context) (io.ReadCloser, func(), error) 
 	stop := func() {
 		clean, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		_ = run(clean, "/usr/bin/mu300-voice", "audio", "stop")
+		_ = run(clean, SceneTool("/usr/bin/mu300-voice"), "audio", "stop")
 	}
-	if err = run(ctx, "/usr/bin/mu300-voice", "audio", "start", "dsp"); err != nil {
+	if err = run(ctx, SceneTool("/usr/bin/mu300-voice"), "audio", "start", "dsp"); err != nil {
 		stop()
 		return nil, nil, err
 	}

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Fixed-release installer. Inspect this file before running as root on the MU300.
 set -eu
-RELEASE=0.1.0-r30
+RELEASE=0.1.0-r31
 BASE=https://github.com/kai-wu-cortex/airsim-mu300/releases/download/v$RELEASE
 KEY_SHA=0ce703e76ea4b702194c54b90534d7127874bb38ecda17f7ed6b1add2d2cf1de
 PACKAGE=luci-app-airsim-$RELEASE.apk
@@ -18,9 +18,33 @@ esac
 for tool in apk sha256sum wget jsonfilter mu300-at ubus pidof; do command -v "$tool" >/dev/null || fail "Missing $tool"; done
 apk --version | grep -q 'apk-tools 3\.' || fail 'APK v3 is required'
 # The complete package includes a hardware-specific audio bundle; validate its profile.
-[ "$(uname -r)" = 5.4.254-gb50db5b6224c ] || fail 'No verified bundled audio profile for this kernel'
+case "$(uname -r)" in
+ 5.4.254-gb50db5b6224c) expected=1057cb97e0d2d7f26816e8bf7841faac1153833a01d4893cdc196b75ae6356b3 ;;
+ 6.18.67)
+  expected=10d31850767b06e6fb7d5f115ad780efecfe7ef45eeebceff750d383e4a6a906
+  [ "$(/opt/mu300/bin/mu300-device)" = u30air ] || fail '6.18.67 requires U30 Air'
+  [ "$(sha256sum /proc/version | cut -d' ' -f1)" = 2574a127c73d97af651d4b7af6b0b01254ff1d359ad2cbdd417ca568b2101be5 ] ||
+   fail 'Requires the audited 6.18.67 DSP kernel build; stock kernel is unsupported'
+  if [ ! -f /run/airsim-618-reserved ]; then
+   dmesg | grep -Fq 'AirSIM DSP: reserved 9 MiB at 0xaf700000' || fail 'Early DSP reservation not confirmed'
+  fi
+  if [ -d /sys/module/audio_reserve ]; then
+   [ "$(cat /sys/module/audio_reserve/parameters/missing)" = 0 ] &&
+    [ "$(cat /sys/module/audio_reserve/parameters/ranges)" = '0xaf700000,0x300000;0xafa00000,0x600000' ] ||
+    fail 'Incomplete or unexpected DSP reservation'
+  fi
+  if [ -e /etc/airsim/prepare.local ] || [ -L /etc/airsim/prepare.local ]; then
+   [ ! -L /etc/airsim/prepare.local ] && [ "$(sha256sum /etc/airsim/prepare.local | cut -d' ' -f1)" = d64a3130ba4142c5e02efdb463cac0213f06f35cce4da8c32ba476876299f3d2 ] ||
+    fail 'Custom audio preparation detected; preserved for manual review'
+  fi
+  [ "$(sha256sum /lib/modules/6.18.67/sipc-core.ko | cut -d' ' -f1)" = 0d1f4d4b5662de62b599821dfeabcb294efdbbe240dd710751f22aa5bbaecc93 ] || fail 'Mismatched sipc-core.ko'
+  [ "$(sha256sum /lib/modules/6.18.67/snd-pcm.ko | cut -d' ' -f1)" = 22d9ea3baeedf5f2fcb6463684e94c8e2778d08fcc553e2fbe4eeae5614aa6c3 ] || fail 'Mismatched snd-pcm.ko'
+  [ "$(sha256sum /lib/modules/6.18.67/snd-timer.ko | cut -d' ' -f1)" = 65e8d025f54af7e5abb2c5df64822253f285a02f28def08d3d1cdd553aa46cf6 ] || fail 'Mismatched snd-timer.ko'
+  ;;
+ *) fail 'No verified audio bundle for this kernel; audio setup cannot continue' ;;
+esac
 config=$(gzip -dc /proc/config.gz | grep -E '^(CONFIG_|# CONFIG_)' | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
-[ "$config" = 1057cb97e0d2d7f26816e8bf7841faac1153833a01d4893cdc196b75ae6356b3 ] || fail 'Bundled audio does not match kernel configuration'
+[ "$config" = "$expected" ] || fail 'Bundled audio does not match kernel configuration'
 idle() {
  if pidof mu300-sms >/dev/null; then
   fail 'Wait for the native SMS operation to finish'

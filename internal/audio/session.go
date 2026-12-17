@@ -91,13 +91,13 @@ func (b *Bridge) serve(parent context.Context, c net.Conn, r io.Reader, selfTest
 	if !selfTest && !strings.Contains(string(out), "+CLCC:") {
 		return errors.New("no cellular call for PCM session")
 	}
-	if err = run(ctx, "/usr/bin/mu300-voice", "audio", "start", "dsp"); err != nil {
+	if err = run(ctx, SceneTool("/usr/bin/mu300-voice"), "audio", "start", "dsp"); err != nil {
 		return err
 	}
 	defer func() {
 		clean, done := context.WithTimeout(context.Background(), 15*time.Second)
 		defer done()
-		_ = run(clean, "/usr/bin/mu300-voice", "audio", "stop")
+		_ = run(clean, SceneTool("/usr/bin/mu300-voice"), "audio", "stop")
 	}()
 	// Hold the AGDSP domain until *both* AP streams have fully closed. The
 	// upstream watch service must be stopped by the plugin while we own audio.

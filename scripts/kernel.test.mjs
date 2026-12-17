@@ -16,7 +16,7 @@ function setup(initial=snapshot()) {
  const root=view.render(initial),field=id=>elements.find(x=>x.attrs.id===id),button=label=>elements.find(x=>x.tag==='button'&&x.textContent===label);
  const t={view,root,requests,field,button,setReply:r=>reply=r};
  t.select=(id,value)=>{field(id).value=value;(field(id).attrs.change||field(id).attrs.input)();};
- t.ready=()=>{t.select('as-kernel-target','6.18');t.select('as-kernel-release','v2026.11.02.1');t.select('as-kernel-bundle',initial.bundles[0].path);};
+ t.ready=()=>{t.select('as-kernel-target','5.4');t.select('as-kernel-release','v2026.11.02.1');t.select('as-kernel-bundle',initial.bundles[0].path);};
  return t;
 }
 test('kernel selector reads only; separates running/boot versions and audio status',()=>{
@@ -24,8 +24,8 @@ test('kernel selector reads only; separates running/boot versions and audio stat
  assert.match(t.root.textContent,/不能据此判断系统自带音频/);assert.match(t.root.textContent,/实际声音/);
  assert.equal(t.field('as-kernel-target').value,'5.4');assert.equal(t.field('as-kernel-release').value,'');
  assert.equal(t.button('复制命令').disabled,true);assert.equal(t.requests.length,0);
- t.ready();assert.equal(t.button('复制命令').disabled,false);assert.match(t.root.textContent,/尚未提供或验收/);
- assert.equal(t.field('as-kernel-command').textContent,"MU300_RELEASE='v2026.11.02.1' MU300_KERNEL_BUNDLE='/tmp/mu300-kernel.tar.gz' mu300-update kernel '6.18'");
+ t.ready();assert.equal(t.button('复制命令').disabled,false);assert.match(t.root.textContent,/5.4 需精确匹配/);
+ assert.equal(t.field('as-kernel-command').textContent,"MU300_RELEASE='v2026.11.02.1' MU300_KERNEL_BUNDLE='/tmp/mu300-kernel.tar.gz' mu300-update kernel '5.4'");
  assert.equal(t.requests.length,0);
 });
 test('unknown kernel and unreadable config never appear compatible',()=>{
@@ -37,7 +37,7 @@ test('unknown kernel and unreadable config never appear compatible',()=>{
 });
 test('refresh preserves drafts and clears disappeared package choices',async()=>{
  const t=setup();t.ready();await t.button('刷新状态').attrs.click();
- assert.equal(t.field('as-kernel-target').value,'6.18');assert.equal(t.field('as-kernel-release').value,'v2026.11.02.1');assert.equal(t.field('as-kernel-bundle').value,'/tmp/mu300-kernel.tar.gz');
+ assert.equal(t.field('as-kernel-target').value,'5.4');assert.equal(t.field('as-kernel-release').value,'v2026.11.02.1');assert.equal(t.field('as-kernel-bundle').value,'/tmp/mu300-kernel.tar.gz');
  assert.deepEqual(t.requests.map(x=>x.method),['kernel_status']);
  t.setReply({...snapshot(),bundles:[]});await t.button('刷新状态').attrs.click();
  assert.equal(t.field('as-kernel-bundle').value,'');assert.equal(t.button('复制命令').disabled,true);
@@ -45,7 +45,7 @@ test('refresh preserves drafts and clears disappeared package choices',async()=>
 test('read failure disables stale command; first-read failure can recover',async()=>{
  const t=setup();t.ready();t.setReply(Error('offline'));await t.button('刷新状态').attrs.click();
  assert.equal(t.button('复制命令').disabled,true);assert.doesNotMatch(t.field('as-kernel-command').textContent,/mu300-update/);
- assert.equal(t.field('as-kernel-target').value,'6.18');assert.match(t.root.textContent,/状态不可用/);
+ assert.equal(t.field('as-kernel-target').value,'5.4');assert.match(t.root.textContent,/状态不可用/);
  const recovered=setup({ok:false});recovered.setReply(snapshot());await recovered.button('刷新状态').attrs.click();
  assert.equal(recovered.field('as-kernel-target').children.length,4);
  assert.equal(recovered.field('as-kernel-target').value,'');
@@ -62,7 +62,7 @@ test('shell metacharacters in a listed filename remain literal arguments',()=>{
  const cmd=t.field('as-kernel-command').textContent.replace(/ mu300-update kernel /, ' fixture_update kernel ');
  // Replace the updater with a local shell function that only prints arguments.
  const got=execFileSync('/bin/sh',['-c','fixture_update() { printf "%s\\n" "$MU300_RELEASE" "$MU300_KERNEL_BUNDLE" "$1" "$2"; }\n'+cmd],{encoding:'utf8'});
- assert.equal(got,'v2026.11.02.1\n'+path+'\nkernel\n6.18\n');
+ assert.equal(got,'v2026.11.02.1\n'+path+'\nkernel\n5.4\n');
 });
 test('clipboard unavailable offers manual selection without device action',async()=>{
  const t=setup();t.ready();await t.button('复制命令').attrs.click();assert.equal(t.requests.length,0);
@@ -100,4 +100,21 @@ test('7.3 JSON pipe preserves literal filenames and unknown updater stays disabl
  for(const status of ['unknown','missing',undefined]) {
   const x=setup({...snapshot(),updater_73:{status}});x.ready();x.select('as-kernel-target','7.3');x.select('as-kernel-sha','a'.repeat(64));assert.equal(x.button('复制命令').disabled,true);
  }
+});
+
+test('6.18.67 pins the DSP release, requires a reviewed updater and resets write intent',()=>{
+ const wrong=setup({...snapshot(),bundles:[{path:'/tmp/mu300-kernel-6.18.67-dsp.tar.gz',size:100}]});
+ wrong.ready();assert.equal(wrong.button('复制命令').disabled,true);
+ const t=setup({...snapshot(),updater_618:true,updater_73:{status:'native'}});
+ t.ready();t.select('as-kernel-target','6.18');t.select('as-kernel-sha','c'.repeat(64));
+ assert.equal(t.button('复制命令').disabled,true);
+ t.select('as-kernel-release','v2026.12.08.1');
+ const cmd=()=>t.field('as-kernel-command').textContent;
+ assert.match(cmd(),/--kernel-6-18-67 check$/);assert.match(cmd(),/"confirm":false/);
+ t.select('as-kernel-action','apply');assert.match(cmd(),/--kernel-6-18-67 apply$/);
+ t.select('as-kernel-target','7.3');assert.equal(t.field('as-kernel-action').value,'check');
+ assert.equal(t.field('as-kernel-sha').value,'');
+ const untrusted=setup(snapshot());untrusted.ready();untrusted.select('as-kernel-target','6.18');
+ untrusted.select('as-kernel-release','v2026.12.08.1');untrusted.select('as-kernel-sha','a'.repeat(64));
+ assert.equal(untrusted.button('复制命令').disabled,true);assert.equal(t.requests.length,0);
 });

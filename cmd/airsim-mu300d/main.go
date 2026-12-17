@@ -53,6 +53,7 @@ func main() {
 	deviceJob := flag.String("device-worker", "", "internal maintenance worker")
 	bootDevice := flag.Bool("device-boot", false, "apply saved device preferences")
 	manage := flag.String("manage", "", "rpcd management command")
+	kernel618 := flag.String("kernel-6-18-67", "", "local SSH only: check or apply the pinned U30 DSP kernel bundle")
 	kernel73 := flag.String("kernel-7-3", "", "local SSH only: check or apply a verified U30 kernel bundle")
 	monitorUpdates := flag.Bool("update-monitor", false, "periodically check published plugin versions")
 	updateWorker := flag.String("update-worker", "", "internal detached upgrade worker")
@@ -66,6 +67,16 @@ func main() {
 	flag.Parse()
 	if *downlinkGain < 0 || *downlinkGain > 12 || *uplinkGain < 0 || *uplinkGain > 12 {
 		log.Fatal("PCM gain must be 0..12 dB in each direction")
+	}
+	if *kernel618 != "" {
+		if *kernel73 != "" {
+			log.Fatal("choose one kernel")
+		}
+		if err := kernelCLI(*kernel618, *data, os.Stdin, os.Stdout, true); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
 	}
 	if *kernel73 != "" {
 		if err := kernel73CLI(*kernel73, *data, os.Stdin, os.Stdout); err != nil {

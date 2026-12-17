@@ -166,3 +166,10 @@ so future native updates continue to recognize a selected 7.3 kernel. Public ups
 `scripts/fetch-kernel-updater-fixtures.py`. No kernel, ramdisk, device firmware or
 additional audio modules are included by this adaptation. This is not an official
 MU300 update release or a verified U30 7.3 audio port.
+
+## U30 Air 6.18.67 experimental profile
+
+See [the pinned inputs, offline audit and build recipe](contrib/airsim-mu300-6.18/README.md).
+The module archive and matching mu300-audio source are preserved in third_party.
+The signed plugin does not include a boot image. Retain the original kernel.tgz
+separately to reproduce the optional DSP-only test bundle from the stored delta.
