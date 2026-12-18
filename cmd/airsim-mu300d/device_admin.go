@@ -149,8 +149,8 @@ func (a *deviceAdmin) idle() error {
 }
 func truth(v any) bool { return v == true || v == float64(1) || v == "1" || v == "true" }
 
-var deviceReadActions = map[string]bool{"pcm_gain": true, "maintenance_job": true, "selfcheck": true, "network": true, "flow_status": true, "bluetooth": true, "notifications": true, "sms_preview": true, "audio_catalog": true, "sms_list": true}
-var deviceWriteActions = map[string]bool{"pcm_gain_save": true, "backup_export": true, "wifi_scan": true, "network_mode": true, "wifi_connect": true, "wifi_forget": true, "wifi_admin": true, "flow_fix": true, "flow_restore": true, "bt_power": true, "bt_scan": true, "bt_pair": true, "bt_connect": true, "bt_disconnect": true, "bt_remove": true, "backup_restore": true, "selfcheck_fix": true, "notifications_save": true, "sms_mark_all": true, "sms_clear": true, "audio_install": true}
+var deviceReadActions = map[string]bool{"power_3a": true, "pcm_gain": true, "maintenance_job": true, "selfcheck": true, "network": true, "flow_status": true, "bluetooth": true, "notifications": true, "sms_preview": true, "audio_catalog": true, "sms_list": true}
+var deviceWriteActions = map[string]bool{"power_3a_set": true, "pcm_gain_save": true, "backup_export": true, "wifi_scan": true, "network_mode": true, "wifi_connect": true, "wifi_forget": true, "wifi_admin": true, "flow_fix": true, "flow_restore": true, "bt_power": true, "bt_scan": true, "bt_pair": true, "bt_connect": true, "bt_disconnect": true, "bt_remove": true, "backup_restore": true, "selfcheck_fix": true, "notifications_save": true, "sms_mark_all": true, "sms_clear": true, "audio_install": true}
 
 func deviceManagement(mode, data string) any {
 	var input deviceRequest
@@ -163,9 +163,9 @@ func deviceManagement(mode, data string) any {
 		return map[string]any{"error": "操作未授权或未确认"}
 	}
 	a := &deviceAdmin{root: "/", data: data, run: commandDevice, sleep: time.Sleep}
-	// All external-state writes, scans and exports are explicitly requested. A
-	// stopped service avoids racing call admission, relay media and config reload.
-	exclusive := mode == "device-write" || input.Action == "backup_export"
+	// Charging uses its own guarded sysfs path. Only disruptive maintenance
+	// needs the service stopped and exclusive ownership of management.lock.
+	exclusive := (mode == "device-write" && input.Action != "power_3a_set") || input.Action == "backup_export"
 	if exclusive {
 		lock, err := managementLock(data, true)
 		if err != nil {
@@ -199,6 +199,10 @@ func deviceManagement(mode, data string) any {
 }
 func (a *deviceAdmin) dispatch(r deviceRequest) (map[string]any, error) {
 	switch r.Action {
+	case "power_3a":
+		return a.powerStatus(), nil
+	case "power_3a_set":
+		return a.setPower(r)
 	case "pcm_gain":
 		return a.pcmGainStatus()
 	case "pcm_gain_save":

@@ -26,7 +26,7 @@ function harness(){
  const storage=new Map(),localStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)};
  const status={running:false,service_alive:false,calls:{available:true,calls:[]},agent:{reachable:false},version:'test'};
  const replies={settings_get:{ok:true,version:'test',settings:{mode:'cloud',interface:'br-lan',pair_port:8580,control_port:8581,pcm_port:8582}},status,updates_status:{ok:true,policy:{automatic:true,previews:false},cache:{},busy:false},kernel_status:{ok:true,kernel:'5.4',choices:[],bundles:[],audio:[]},sms_list:{ok:true,msgs:[],total:0,pages:1},sms_job:{none:1},pair_clients:{ok:true,clients:[]}};
- const cache={baseclass:{extend:x=>x},view:{extend:x=>x},poll:{add:f=>polls.push(f)},rpc:{declare:spec=>(...args)=>{
+ const cache={baseclass:{extend:x=>x},view:{extend:x=>x},poll:{add:f=>polls.push(f),remove:f=>{const index=polls.indexOf(f);if(index>=0)polls.splice(index,1);}},rpc:{declare:spec=>(...args)=>{
   const req={method:spec.method,args};requests.push(req);
   if(spec.method==='device_read')return Promise.resolve(states[JSON.parse(args[0]).action]);
   if(spec.method==='device_write')return typeof replies.device_write==='function'?replies.device_write():Promise.resolve(replies.device_write||{ok:true,pending:true,id:'job',message:'pending'});
@@ -110,4 +110,76 @@ test('volume read failure never defaults over settings; uncertain save requires 
  h.states.pcm_gain={ok:true,settings:{downlink_gain_db:3,uplink_gain_db:0}};await h.button('重新读取').attrs.click();
  assert.equal(h.field('downlink').value,'3');assert.equal(h.button('保存音量').disabled,false);
  assert.equal(h.requests.filter(r=>r.method==='device_write').length,1);
+});
+
+async function powerHarness(state='off',running=false){
+ const h=harness(),page=h.load('view.airsim.overview_panel');
+ h.replies.status={running,service_alive:running,calls:{available:true,calls:[]},audio:{active:false}};
+ h.states.power_3a={ok:true,supported:true,state,fixed_online:true,contract_uv:5000000,contract_ua:3000000,battery_ua:873000,temp_decic:253};
+ const root=page.render(await page.load(),true,h.load('view.airsim.power'));await tick();
+ const toggle=h.walk(root).find(n=>n.attrs['aria-label']==='3A 充电与 PD 协商');
+ const change=async value=>{toggle.checked=value;await toggle.attrs.change();};
+ const poll=async()=>{for(const f of h.polls)await f();};
+ const writes=()=>h.requests.filter(r=>r.method==='device_write').map(r=>JSON.parse(r.args[0]));
+ return Object.assign(h,{root,toggle,change,poll,writes});
+}
+test('homepage stacks charging under start, shares service status and removes both pollers',async()=>{
+ const h=await powerHarness();
+ const stack=h.root.querySelector('.as-card-stack');
+ assert.deepEqual(stack.children.map(n=>n.querySelector('h3').textContent),['启动服务','充电与供电']);
+ assert.equal(h.polls.length,2);
+ h.replies.status={running:true,service_alive:true};
+ await h.poll();assert.equal(h.toggle.disabled,true);
+ assert.equal(h.requests.filter(r=>r.method==='status').length,2);
+ assert.deepEqual(h.writes(),[]);
+ h.root.airsimDispose();assert.equal(h.polls.length,0);
+ const settings=h.load('view.airsim.settings');
+ assert.doesNotMatch(settings.render(await settings.load()).textContent,/充电与供电/);
+});
+test('3A homepage distinguishes actual battery current from port limits; requires confirmation and readback',async()=>{
+ const h=await powerHarness();
+ assert.match(h.root.textContent,/5\.00 V \/ 3\.00 A/);
+ assert.match(h.root.textContent,/873 mA/);assert.match(h.root.textContent,/25\.3 °C/);
+ await h.change(true);assert.equal(h.toggle.checked,false);assert.deepEqual(h.writes(),[]);
+ h.confirm(true);let finish;
+ h.replies.device_write=()=>new Promise(r=>finish=r);
+ const pending=h.change(true);assert.equal(h.toggle.disabled,true);assert.equal(h.toggle.checked,false);
+ await h.change(true);assert.deepEqual(h.writes(),[{action:'power_3a_set',mode:'on',confirm:true}]);
+ finish({...h.states.power_3a,state:'negotiating'});await pending;
+ assert.match(h.root.textContent,/正在协商/);assert.equal(h.toggle.checked,true);
+ h.states.power_3a={...h.states.power_3a,state:'active'};await h.poll();assert.match(h.root.textContent,/已生效/);
+ h.states.power_3a={...h.states.power_3a,state:'off'};await h.poll();assert.equal(h.toggle.checked,false);
+ assert.match(h.root.textContent,/驱动已退出/);assert.equal(h.writes().length,1);
+});
+test('3A can start while AirSIM is running and idle without sending a stop',async()=>{
+ const h=await powerHarness('off',true);
+ assert.equal(h.toggle.disabled,false);
+ h.confirm(true);h.replies.device_write={...h.states.power_3a,state:'active'};
+ await h.change(true);
+ assert.deepEqual(h.writes(),[{action:'power_3a_set',mode:'on',confirm:true}]);
+ assert.equal(h.toggle.checked,true);
+ assert.ok(!h.requests.some(r=>r.method==='stop'||r.method==='start'));
+});
+test('3A blocks calls, media, unknown and unsupported starts but always allows withdrawal',async()=>{
+ const h=await powerHarness('off',true);h.confirm(true);
+ const idle=h.replies.status;
+ for(const busy of [{calls:{available:true,calls:[{id:'test',state:'incoming'}]}},{calls:{available:false,calls:[]}},{audio:{active:true}},{audio:null},{running:false,service_alive:true}]){
+  h.replies.status={...idle,...busy};await h.poll();
+  assert.equal(h.toggle.disabled,true);await h.change(true);assert.deepEqual(h.writes(),[]);
+ }
+ h.states.power_3a.state='rollback_pending';await h.poll();assert.equal(h.toggle.disabled,false);
+ assert.match(h.root.textContent,/降流尚未确认/);
+ h.replies.device_write={...h.states.power_3a,state:'off'};
+ await h.change(false);
+ assert.deepEqual(h.writes(),[{action:'power_3a_set',mode:'off',confirm:true}]);
+ assert.equal(h.toggle.checked,false);
+ h.replies.status={running:false,service_alive:false};
+ h.states.power_3a={ok:true,supported:false,reason:'未载入驱动'};await h.poll();
+ assert.equal(h.toggle.disabled,true);assert.match(h.root.textContent,/未载入驱动/);
+ h.states.power_3a={ok:true,supported:true,state:'unexpected'};await h.poll();assert.equal(h.toggle.disabled,true);
+});
+test('3A writes are never retried or shown as active on missing acknowledgement',async()=>{
+ const h=await powerHarness();h.confirm(true);h.replies.device_write={ok:true,pending:true};
+ await h.change(true);await h.poll();assert.equal(h.toggle.checked,false);
+ assert.equal(h.writes().length,1);assert.match(h.root.textContent,/不会自动重试/);
 });

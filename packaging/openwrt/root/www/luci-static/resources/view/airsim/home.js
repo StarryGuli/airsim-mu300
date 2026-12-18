@@ -1,6 +1,7 @@
 'use strict';
 'require view';
 'require view.airsim.overview_panel as panel';
+'require view.airsim.power as power';
 // The device generates an isolated baseclass copy of its known MU300 dashboard.
 // The firmware's original module and its cellular controls remain unchanged.
 return view.extend({
@@ -11,7 +12,7 @@ return view.extend({
   this._native=data[0].native;
   var root=this._native.render(data[0].data),hero=root.querySelector('.mud-hero');
   if(hero&&hero.parentNode===root){
-   this._panel=panel.render(data[1],true);
+   this._panel=panel.render(data[1],true,power);
    root.insertBefore(this._panel,hero.nextSibling);
   }else{
    root.insertBefore(E('p',{},[E('a',{href:L.url('admin/services/airsim/overview')},'打开 AirSIM 电话网关')]),root.firstChild);

@@ -15,7 +15,11 @@ var actions = {};
 
 return baseclass.extend({
  load: function() { return getStatus(); },
- render: function(data, embedded) {
+ render: function(data, embedded, power) {
+  var powerCard = embedded && power ? power.render() : null;
+  function serviceColumn(card) {
+   return powerCard ? E('div', { 'class': 'as-card-stack' }, [card, powerCard]) : card;
+  }
   var current = data || {}, pending = '', previousVersion = '', callOptions = '', dialAttempt = null;
   var root, nodes = {}, buttons = {};
   var pairSnapshot = null, pairDeadline = 0, heartbeatPending = false;
@@ -78,6 +82,7 @@ return baseclass.extend({
   }
   function refresh(s) {
    current = s;
+   if (powerCard) powerCard.updateService(s);
    var online = ready(s), sim = s.sim || {}, audio = s.audio || {}, relay = s.relay || {};
    var setupBlocked = !!s.audio_setup && s.audio_setup !== 'ready';
    var setupCopy = s.audio_setup === 'reboot_required' ? '音频组件已安装，请重启进入 OpenWrt 一次，系统会自动完成准备。' :
@@ -217,11 +222,11 @@ return baseclass.extend({
      text('updated', 'p', 'as-updated')
     ]),
     E('div', { 'class': 'as-actions' }, [
-     E('section', { 'class': 'as-card', 'aria-label': '服务控制' }, [E('div', { 'class': 'as-step-heading' }, [E('span', { 'class': 'as-step' }, '01'), E('h3', {}, '启动服务')]), text('serviceCopy', 'p', 'as-copy'),
+     serviceColumn(E('section', { 'class': 'as-card', 'aria-label': '服务控制' }, [E('div', { 'class': 'as-step-heading' }, [E('span', { 'class': 'as-step' }, '01'), E('h3', {}, '启动服务')]), text('serviceCopy', 'p', 'as-copy'),
       E('div', { 'class': 'as-buttons' }, [button('启动服务', 'start', 'as-primary'), button('关闭服务', 'stop', 'as-secondary')]),
       text('stopHint', 'p', 'as-caption'), nodes.feedback,
       button('重新读取号码', 'number_refresh', 'as-text-button')
-     ]),
+     ])),
      E('section', { 'class': 'as-card as-pair', 'aria-label': '配对客户端' }, [
       E('div', { 'class': 'as-step-heading' }, [E('span', { 'class': 'as-step' }, '02'), E('h3', {}, '配对客户端')]),
       E('p', { 'class': 'as-copy' }, '让 iPhone 与 MU300 处于同一局域网。'),
@@ -250,10 +255,10 @@ return baseclass.extend({
   var disposed = false;
   var refreshPoll = function() {
    if (disposed || pending) return Promise.resolve();
-   return getStatus().then(refresh).catch(function() { current = Object.assign({}, current, { calls: { available: false, error: '状态更新失败，通话操作已暂停' } }); syncCalls(current); buttons.heartbeat.disabled = true; message('error', '状态更新失败', '无法连接设备，请检查网络。'); });
+   return getStatus().then(refresh).catch(function() { if (powerCard) powerCard.updateService(null); current = Object.assign({}, current, { calls: { available: false, error: '状态更新失败，通话操作已暂停' } }); syncCalls(current); buttons.heartbeat.disabled = true; message('error', '状态更新失败', '无法连接设备，请检查网络。'); });
   };
   poll.add(refreshPoll, 3);
-  root.airsimDispose = function() { disposed = true; poll.remove(refreshPoll); };
+  root.airsimDispose = function() { disposed = true; poll.remove(refreshPoll); if (powerCard) powerCard.airsimDispose(); };
   if (embedded) {
    root.querySelector('.as-header').remove();
    root.querySelector('.as-footer').remove();

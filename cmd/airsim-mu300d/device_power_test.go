@@ -1,0 +1,193 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func powerAdmin(t *testing.T) *deviceAdmin {
+	t.Helper()
+	a := testAdmin(t)
+	putAdmin(t, a, "/etc/mu300-device", "u30air\n")
+	putAdmin(t, a, "/sys/firmware/devicetree/base/charger_policy_service/compatible", "zte,charger-policy-service\x00")
+	putAdmin(t, a, "/proc/sys/kernel/osrelease", verifiedAudioKernel)
+	putAdmin(t, a, "/proc/driver/chg_name", "bq25601")
+	putAdmin(t, a, powerNode, "off\n")
+	return a
+}
+func TestPowerGuard(t *testing.T) {
+	if !deviceReadActions["power_3a"] || deviceReadActions["power_3a_set"] || !deviceWriteActions["power_3a_set"] || deviceWriteActions["power_3a"] {
+		t.Fatal("incorrect ACL")
+	}
+	for path, value := range map[string]string{
+		"/etc/mu300-device": "f50", "/proc/sys/kernel/osrelease": "6.18.67", "/proc/driver/chg_name": "sgm41513",
+		"/sys/firmware/devicetree/base/charger_policy_service/compatible": "other", powerNode: "unknown",
+	} {
+		a := powerAdmin(t)
+		putAdmin(t, a, path, value)
+		before := a.text(powerNode)
+		if a.powerStatus()["supported"] != false {
+			t.Fatal(path)
+		}
+		if _, e := a.dispatch(deviceRequest{Action: "power_3a_set", Mode: "on", Confirm: true}); e == nil || a.text(powerNode) != before {
+			t.Fatal("unsupported write", path)
+		}
+	}
+}
+func TestPowerReadAndRefusal(t *testing.T) {
+	a := powerAdmin(t)
+	putAdmin(t, a, powerPD+"online", "1")
+	putAdmin(t, a, powerPD+"usb_type", "C [PD] PD_PPS")
+	putAdmin(t, a, powerPD+"current_now", "3000000")
+	putAdmin(t, a, powerFG+"current_now", "-712000")
+	putAdmin(t, a, powerFG+"temp", "invalid")
+	for _, state := range []string{"negotiating", "active", "rollback_pending", "off"} {
+		putAdmin(t, a, powerNode, state+"\n")
+		r, err := a.dispatch(deviceRequest{Action: "power_3a"})
+		if err != nil || r["supported"] != true || r["state"] != state || r["battery_ua"] != int64(-712000) || r["contract_ua"] != int64(3000000) || r["fixed_online"] != true || r["temp_decic"] != nil {
+			t.Fatal(r, err)
+		}
+	}
+	writeKernelFixture(t, a.root, "/proc/config.gz", gzipFixture(t, "CONFIG_OTHER=y\n"))
+	for _, r := range []deviceRequest{
+		{Mode: "off"}, {Confirm: true}, {Mode: "1", Confirm: true}, {Mode: "off", Confirm: true, Payload: "other"}, {Mode: "on", Confirm: true},
+	} {
+		r.Action = "power_3a_set"
+		if _, err := a.dispatch(r); err == nil || a.text(powerNode) != "off" {
+			t.Fatal("invalid request or wrong kernel config accepted", r)
+		}
+	}
+}
+func TestPowerFixedNode(t *testing.T) {
+	a := powerAdmin(t)
+	for _, enable := range []bool{true, false} {
+		putAdmin(t, a, powerNode, "xx")
+		if err := a.writePowerNode(enable); err != nil {
+			t.Fatal(err)
+		}
+		if a.text(powerNode) != map[bool]string{true: "1", false: "0"}[enable] {
+			t.Fatal("wrong command")
+		}
+	}
+	if err := os.Remove(a.path(powerNode)); err != nil {
+		t.Fatal(err)
+	}
+	if a.writePowerNode(true) == nil {
+		t.Fatal("absent device created")
+	}
+	if err := os.Symlink(a.path("/etc/mu300-device"), a.path(powerNode)); err != nil {
+		t.Fatal(err)
+	}
+	if a.writePowerNode(true) == nil || a.text("/etc/mu300-device") != "u30air" {
+		t.Fatal("followed symlink")
+	}
+}
+
+func TestU30OpenWrtChargerIdentification(t *testing.T) {
+	a := powerAdmin(t)
+	if err := os.Remove(a.path("/etc/mu300-device")); err != nil {
+		t.Fatal(err)
+	}
+	putAdmin(t, a, "/proc/driver/chg_name", "upm6910h")
+	putAdmin(t, a, powerPD+"online", "1")
+	putAdmin(t, a, powerPD+"usb_type", "[C] PD PD_PPS")
+	if r := a.powerStatus(); r["supported"] != true || r["fixed_online"] != false {
+		t.Fatal(r)
+	}
+	if err := os.Remove(a.path(powerNode)); err != nil {
+		t.Fatal(err)
+	}
+	putAdmin(t, a, powerFG+"temp", "273")
+	if r := a.powerStatus(); r["supported"] != false || r["temp_decic"] != int64(273) {
+		t.Fatal(r)
+	}
+	putAdmin(t, a, powerNode, "off")
+	putAdmin(t, a, "/etc/mu300-device", "")
+	if a.powerSupport() == "" {
+		t.Fatal("empty marker accepted")
+	}
+}
+
+func TestPowerWhileServiceRunning(t *testing.T) {
+	a := powerAdmin(t)
+	a.data = t.TempDir()
+	// Exercise the real pidof exit-code handling without looking at host processes.
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "pidof"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	service, err := managementLock(a.data, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	clcc, sms := "OK", `{"none":true}`
+	audio := false
+	a.run = func(_ context.Context, name string, args []string, _ []byte) ([]byte, error) {
+		switch name {
+		case "mu300-at":
+			if args[len(args)-1] != "AT+CLCC" {
+				t.Fatal(args)
+			}
+			return []byte(clcc), nil
+		case "pidof":
+			if audio {
+				return []byte("123"), nil
+			}
+			return nil, errors.New("not running")
+		case "ubus":
+			if strings.Join(args[:3], " ") != "call mu300dash sms_job" {
+				t.Fatal(args)
+			}
+			return []byte(sms), nil
+		}
+		t.Fatal(name)
+		return nil, nil
+	}
+	blocked := func() {
+		t.Helper()
+		if err := a.enablePower(); err == nil || a.text(powerNode) != "off" {
+			t.Fatalf("unexpected write, err=%v", err)
+		}
+	}
+	clcc = "+CLCC: 1\nOK"
+	blocked()
+	clcc = ""
+	blocked()
+	clcc = "OK"
+	audio = true
+	blocked()
+	audio = false
+	sms = `{"running":true}`
+	blocked()
+	sms = `{"done":true}`
+	install, err := updateFileLock(a.data, "update-install.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked()
+	install.Close()
+	if err := a.enablePower(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(a.text(powerNode), "1\n") {
+		t.Fatal("missing sysfs request")
+	}
+	service.Close()
+	putAdmin(t, a, powerNode, "off")
+	maintenance, err := managementLock(a.data, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer maintenance.Close()
+	blocked()
+	putAdmin(t, a, powerNode, "active")
+	if _, err := a.setPower(deviceRequest{Action: "power_3a_set", Mode: "off", Confirm: true}); err != nil || !strings.HasPrefix(a.text(powerNode), "0\n") {
+		t.Fatalf("withdrawal blocked: %v", err)
+	}
+}

@@ -1,8 +1,8 @@
 # AirSIM for MU300 — OpenWrt LuCI 通话网关插件
 
-> **develop · R31 候选，尚未发布。** 一体安装保留 5.4，并为 U30 Air 增加 6.18.67 专用 DSP 预留构建。LuCI → 音频 → 切换内核默认只生成检查命令。原厂同版本不适用，整合版尚未实机验收。见 [候选说明](docs/RELEASE_v0.1.0-r31.md) 和 [PR #8 适配记录](contrib/airsim-mu300-6.18/README.md)。
+> **[R31 开发预览](https://github.com/kai-wu-cortex/airsim-mu300/releases/tag/v0.1.0-r31)** 保留 U30 Air 的 5.4 音频，增加 6.18.67 专用 DSP 构建的实验支持，改进云端接通同步和配对回执。详见 [R31 说明](docs/RELEASE_v0.1.0-r31.md)。
 
-> **R30 · Relay 请求保护与短信回归（开发预览）**。禁止 Relay HTTP 请求跟随重定向，补充原生短信正文、恢复与去重回归；保留 R29 的 SIM 列表、信号、手动心跳及更新下载修复。见 [R30 发布说明](docs/RELEASE_v0.1.0-r30.md)。
+> **LuCI 首页 → 充电与供电** 支持 AirSIM 运行时在通话、音频和短信任务空闲的情况下申请 3A。默认关闭，仅适用于已装[匹配充电驱动](contrib/airsim-mu300-5.4-power/README.md)的 U30 Air 5.4 设备。插件本身不刷写启动镜像。实际升流和温升尚待验证。
 
 - **Tailscale 配对：** 在 LuCI 管理页填写可选 `tailscale0` 接口，两端先连接 Tailscale，再用设备 IP、配对端口和六位码配对。本地配对只保存网关密钥，保留原 Relay 配置；不内嵌 Tailscale、不自动修改防火墙。见 [使用说明](docs/TAILSCALE_PAIRING.md)。
 - **云端缓冲：** 支持 iPhone 新版的自动、稳定优先及手动 240/480/720/960 ms。U30 自动策略保持原来的 200–600 ms；稳定优先为 240–720 ms，手动 720 ms 为 36 帧预缓冲。只影响接收播放，重连保留选择并清空旧音频。见 [协议与测试](docs/CLOUD_AUDIO_BUFFER.md)。
@@ -12,6 +12,11 @@
 - 通话：取消同号两分钟等待，按已认证身份与操作 ID 持久去重；保留原通话结束事件并通知客户端。立即重拨、接通后对端挂断仍待完整实机回归，见 [通话修复记录](docs/R18_REDIAL.md)。
 - 短信：接入客户端现有收件箱、确认与发送接口；真实收发和后台推送尚未验收，见 [短信说明](docs/AIRSIM_SMS.md)。
 - Android 短信通知同步核对：MU300 直接读取原生短信，不引入小米通知占位过滤；正文保留、补读与去重的适用性和回归记录见 [12 月 7 日核对](docs/reviews/2026-12-07-sms-notification-applicability.md)。
+- Android 本机电话／短信适用性：默认应用角色及系统历史不移植到 OpenWrt；补测 MU300 发送回执保存失败和重启防重发，生产逻辑保持不变。见 [构建 152 核对](docs/reviews/2026-12-10-native-phone-sms-applicability.md)。
+- 配对回执：注册与网关密钥保存成功后返回 `registration_proof`，与通话路由可用性分开；见 [12 月 10 日协议与测试](docs/reviews/2026-12-10-registration-proof.md)。MU300 尚未实现短信 E2E 密钥存储，本轮不声明该能力，未安装。
+- 首次 PCM 失败核对：MU300 没有 Android 的 12 秒 owner-loss 自动挂断路径，已补 TCP 回归验证失败后控制回执与音频重试；见 [12 月 10 日适用性记录](docs/reviews/2026-12-10-pcm-control-lifecycle.md)。本轮仅新增测试和文档。
+- PCM 诊断增强：补充 MU300 云端双工连接、握手和流中断阶段及失败限频，保留既有 READY／首帧和接通信令；见 [12 月 9 日适配记录](docs/reviews/2026-12-09-pcm-diagnostics.md)。尚未安装，不代表客户 PCM 故障已修复。
+- 云端接通信令修复：MU300 已确认接通时独立上报 `active`，无需等待 PCM 握手；见 [12 月 7 日核对与回归](docs/reviews/2026-12-07-cloud-carrier-active.md)。R31 已包含此修复，仍待实机回归。
 - 历史 Agent 同步核对：补齐 Relay HTTP 请求禁止重定向保护；通话、SIM、短信、号码与网络五组的已包含／不适用／待验证清单见 [12 月 7 日历史核对](docs/reviews/2026-12-07-agent-history-sync.md)。该保护纳入 R30，旧 R29 安装包保持原样。
 - 云端号码：此前 R21 修复版发送当前 SIM 号码，号码不可用时清除旧值；已核对 Relay 号码与设备一致，用户确认手机显示正常，未改客户端，详见 [接入记录](docs/AIRSIM_BATTERY.md)。
 - 固件：缺失 DSP 固件时尝试固定上游，失败或哈希不符则用保存的固定副本回退，两条路径核对同一 SHA-256。已有固件保留，来源与许可边界见 [记录](docs/DSP_FIRMWARE_PROVENANCE.md)。
@@ -21,16 +26,16 @@ R22 云端接通前运营商语音要求客户端发送 `early_media_version: 1`
 此前 R20 的配对修复候选已安装 U30 Air，用户确认 iPhone 保持云模式、连续两次使用新验证码配对成功；设备身份和原配对保留，云连接正常。R23 完整 APK 未单独完成实机升级回归，其他功能不因配对通过而视为已验收，见 [R23 发布说明](docs/RELEASE_v0.1.0-r23.md)。
 
 > [!WARNING]
-> **R30 沿用 R17 的 U30 Air 一体安装方案，该版本仅提供匹配 `5.4.254-gb50db5b6224c` 及指定内核配置的音频扩展。F50 / 7.2.8 尚未适配，不能仅凭“1031 之后”判断兼容。**
+> **R31 音频支持原有 `5.4.254-gb50db5b6224c` 及指定配置，另支持实验性 [6.18.67 专用 DSP 预留构建](docs/KERNEL_SELECTION.md#61867-实验配置)。原厂同版本和 F50 / 7.2.8 不适用。**
 > 安装器会检查音频扩展匹配条件。R17 实机升级、重启自动续接及重启后两通双向通话已通过验收；R19 新增功能尚未完成整体验收；本次早期媒体已有 VoWLAN 与云端提示音、计时和接通后双向声音的用户确认。
 
 F50 部署独立维护在 [F50 分支](https://github.com/kai-wu-cortex/airsim-mu300/tree/F50)，不包含在本 U30 Air Release 中，不能用此安装包替代 F50 部署步骤。
 
 将运行 mu300-linux OpenWrt 的 U30 Air 接入 AirSIM。它是 LuCI 插件、Linux Agent 和音频桥，不是 Android APK 或完整系统镜像。
 
-[下载 Release](https://github.com/kai-wu-cortex/airsim-mu300/releases) · [一体部署手册](docs/DEPLOYMENT.md) · [R30 说明](docs/RELEASE_v0.1.0-r30.md) · [硬件适配指南](HARDWARE_ADAPTATION.md)
+[下载 Release](https://github.com/kai-wu-cortex/airsim-mu300/releases) · [一体部署手册](docs/DEPLOYMENT.md) · [R31 说明](docs/RELEASE_v0.1.0-r31.md) · [硬件适配指南](HARDWARE_ADAPTATION.md)
 
-**R30 把插件、已重建音频模块、工具和准备流程合并到一个签名 APK。** 首次缺少 DSP 固件时，从上游固定地址下载并校验，失败时使用包内固定备用副本；已有文件保留。首次需要重启时，明确提示重启进入 OpenWrt 一次，随后自动继续准备。无需用户单独下载音频扩展或运行恢复命令。系统镜像、内核、客户端与配对配置保持原样。
+**R31 把插件、已重建音频模块、工具和准备流程合并到一个签名 APK。** 首次缺少 DSP 固件时，从上游固定地址下载并校验，失败时使用包内固定备用副本；已有文件保留。首次需要重启时，明确提示重启进入 OpenWrt 一次，随后自动继续准备。无需用户单独下载音频扩展或运行恢复命令。系统镜像、内核、客户端与配对配置保持原样。
 
 已有 R16 恢复扩展会在内容匹配后复用；不覆盖未知扩展或自定义准备脚本。R15 已撤回。**历史版本线：R16 面向 1031 之后的系统，R12 面向 1031 之前的系统。** 日期标签不能替代硬件、内核配置与音频 ABI 检查，也不代表所有新版系统均可通话。
 
@@ -143,13 +148,13 @@ R16 的音频实现已由用户确认短时局域网双向声音清晰、卡顿�
 
 ## 快速安装
 
-以下命令安装 R29 开发预览版；LuCI 更新器需开启预览频道才能发现该版本。安装前阅读适用范围和未验收项，并保存原版包以便回退。
+以下命令安装 R31 开发预览版；LuCI 更新器需开启预览频道才能发现该版本。安装前阅读适用范围和未验收项，并保存原版包以便回退。
 
 先结束全部电话与短信任务，并确认设备符合上表。在设备 SSH 终端执行：
 
 ```sh
 cd /tmp
-wget -O airsim-install.sh https://github.com/kai-wu-cortex/airsim-mu300/releases/download/v0.1.0-r30/install.sh
+wget -O airsim-install.sh https://github.com/kai-wu-cortex/airsim-mu300/releases/download/v0.1.0-r31/install.sh
 cat airsim-install.sh
 sh airsim-install.sh --check
 sh airsim-install.sh --install

@@ -11,8 +11,9 @@ function setup(hasHero=true){
  const hero={name:'signal'},traffic={name:'traffic'},card={name:'airsim',airsimDispose(){events.push('panel-dispose');}},events=[];
  const nativeRoot={children:[hero,traffic],firstChild:hero,querySelector:()=>hasHero?hero:null,insertBefore(node,before){this.children.splice(this.children.indexOf(before),0,node);}};hero.parentNode=nativeRoot;hero.nextSibling=traffic;
  const native={load:async()=>{events.push('native-load');return 'native-data';},render:d=>{assert.equal(d,'native-data');events.push('native-render');return nativeRoot;},unload:()=>events.push('native-unload')};
- const panel={load:async()=>{events.push('status-read');return {running:false};},render:(s,embedded)=>{assert.equal(embedded,true);events.push('panel-render');return card;}};
- const home=new Function('view','panel','L','E',code)({extend:x=>x},panel,{require:async name=>{assert.equal(name,'view.airsim_native_home');return native;},url:x=>x},()=>({name:'fallback-link'}));
+ const power={};
+ const panel={load:async()=>{events.push('status-read');return {running:false};},render:(s,embedded,extra)=>{assert.equal(embedded,true);assert.equal(extra,power);events.push('panel-render');return card;}};
+ const home=new Function('view','panel','power','L','E',code)({extend:x=>x},panel,power,{require:async name=>{assert.equal(name,'view.airsim_native_home');return native;},url:x=>x},()=>({name:'fallback-link'}));
  return {home,nativeRoot,events,panel};
 }
 test('homepage inserts shared controls between signal and traffic, then releases both pollers',async()=>{
