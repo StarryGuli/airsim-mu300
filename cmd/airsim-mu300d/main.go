@@ -517,10 +517,6 @@ func (d *daemon) claim(w http.ResponseWriter, r *http.Request) {
 		write(w, 400, map[string]string{"error": "invalid_claim"})
 		return
 	}
-	if claim.WantDirect && !d.hasDirectRoute(r) {
-		write(w, 503, map[string]string{"error": "direct_gateway_unavailable"})
-		return
-	}
 	plaintext, e := s.Open(claim, time.Now())
 	if e != nil {
 		write(w, 401, map[string]string{"error": "pairing_auth_failed"})
@@ -534,6 +530,13 @@ func (d *daemon) claim(w http.ResponseWriter, r *http.Request) {
 	var reg map[string]any
 	if json.Unmarshal(plaintext, &reg) != nil {
 		write(w, 400, map[string]string{"error": "invalid_registration"})
+		return
+	}
+	// MU300 does not advertise E2E SMS or persist an SMS encryption key.
+	// Never forward one to the strict Agent/Relay schema or acknowledge a key
+	// that was not saved (including local-only claims).
+	if _, present := reg["e2e_key"]; present {
+		write(w, 400, map[string]string{"error": "e2e_sms_unsupported"})
 		return
 	}
 	localSecret, _ := reg["vowlan_secret"].(string)
@@ -593,12 +596,15 @@ func (d *daemon) claim(w http.ResponseWriter, r *http.Request) {
 	result["push_configured"] = pushConfigured
 	result["configured"] = true
 	result["agent_id"] = d.deviceID
-	if claim.WantDirect {
-		key, _ := base64.RawURLEncoding.DecodeString(localSecret)
+	key, _ := base64.RawURLEncoding.DecodeString(localSecret) // CheckAdd validated 32 bytes.
+	defer clear(key)
+	result["registration_proof"] = pairing.RegistrationProof(key, s.ID, claim.ClientPublic, d.deviceID, plaintext)
+	// The authenticated registration acknowledgement survives unavailable call
+	// ports. Route proof is separate and emitted only for a live local route.
+	if claim.WantDirect && d.hasDirectRoute(r) {
 		result["control_port"] = d.settings.ControlPort
 		result["pcm_port"] = d.settings.PCMPort
 		result["route_proof"] = gateway.Sign(key, fmt.Sprintf("AIRSIM-DIRECT1\n%s\n%s\n%s\n%d\n%d", s.ID, claim.ClientPublic, d.deviceID, d.settings.ControlPort, d.settings.PCMPort))
-		clear(key)
 	}
 	d.mu.Lock()
 	d.paired = true

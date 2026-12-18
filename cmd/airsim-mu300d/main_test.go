@@ -45,15 +45,15 @@ func TestManagementMethods(t *testing.T) {
 		t.Fatal("GET can open pairing")
 	}
 }
-func TestDirectClaimRefusedBeforeConsumingSession(t *testing.T) {
+func TestUnavailableDirectRouteDoesNotBypassClaimAuthentication(t *testing.T) {
 	s, _ := pairing.New(time.Now())
 	d := &daemon{session: s}
 	w := httptest.NewRecorder()
 	d.claim(w, httptest.NewRequest("POST", "/pair/v1/claim", strings.NewReader(`{"want_direct_route":true}`)))
-	if w.Code != 503 {
+	if w.Code != 401 {
 		t.Fatalf("%d", w.Code)
 	}
 	if d.session != s {
-		t.Fatal("unavailable route destroyed pairing")
+		t.Fatal("unauthenticated claim destroyed pairing")
 	}
 }

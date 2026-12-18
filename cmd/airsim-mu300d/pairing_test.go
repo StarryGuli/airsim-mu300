@@ -28,6 +28,15 @@ import (
 // than invoking registration helpers directly. All identities are test fixtures.
 func encryptedPairingClaim(t *testing.T, s *pairing.Session, code string, reg map[string]any) []byte {
 	t.Helper()
+	plain, err := json.Marshal(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encryptedPairingBytes(t, s, code, plain)
+}
+
+func encryptedPairingBytes(t *testing.T, s *pairing.Session, code string, plain []byte) []byte {
+	t.Helper()
 	client, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -59,10 +68,6 @@ func encryptedPairingClaim(t *testing.T, s *pairing.Session, code string, reg ma
 	}
 	nonce := make([]byte, gcm.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
-		t.Fatal(err)
-	}
-	plain, err := json.Marshal(reg)
-	if err != nil {
 		t.Fatal(err)
 	}
 	body, err := json.Marshal(pairing.Claim{
@@ -192,7 +197,7 @@ func TestPairingDoesNotAcknowledgeRejectedOrInvalidRegistrationResponse(t *testi
 			body := encryptedPairingClaim(t, s, s.Code, pairingRegistrationFixture(1))
 			w := httptest.NewRecorder()
 			d.claim(w, httptest.NewRequest("POST", "/pair/v1/claim", bytes.NewReader(body)))
-			if w.Code != http.StatusBadGateway || d.paired || d.gateway.Diagnostics()["paired_clients"] != 0 {
+			if strings.Contains(w.Body.String(), "registration_proof") || w.Code != http.StatusBadGateway || d.paired || d.gateway.Diagnostics()["paired_clients"] != 0 {
 				t.Fatal("failed Agent registration acknowledged as paired")
 			}
 		})
@@ -212,7 +217,7 @@ func TestWrongPairingCodeNeverReachesRegistration(t *testing.T) {
 	body := encryptedPairingClaim(t, s, "not-the-code", pairingRegistrationFixture(1))
 	w := httptest.NewRecorder()
 	d.claim(w, httptest.NewRequest("POST", "/pair/v1/claim", bytes.NewReader(body)))
-	if w.Code != http.StatusUnauthorized || d.paired || d.gateway.Diagnostics()["paired_clients"] != 0 {
+	if strings.Contains(w.Body.String(), "registration_proof") || w.Code != http.StatusUnauthorized || d.paired || d.gateway.Diagnostics()["paired_clients"] != 0 {
 		t.Fatal("wrong code accepted or persisted")
 	}
 }
@@ -279,7 +284,7 @@ func TestSeventeenthLocalPairingAndStorageFailure(t *testing.T) {
 				if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
 					t.Fatal(err)
 				}
-				if w.Code != 500 || reply["error"] != "gateway_key_storage_failed" || reply["retry_with_new_code"] != true || reply["message"] == "" || d.paired {
+				if reply["registration_proof"] != nil || w.Code != 500 || reply["error"] != "gateway_key_storage_failed" || reply["retry_with_new_code"] != true || reply["message"] == "" || d.paired {
 					t.Fatal("storage failure misrepresented")
 				}
 				after, err := os.ReadFile(path)

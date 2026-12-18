@@ -607,7 +607,7 @@ index 0000000..9372fcc
 +	}
 +}
 diff --git a/module/module-agent/cloud_call.go b/module/module-agent/cloud_call.go
-index 0357f2d..cbb0b28 100644
+index 0357f2d..618482f 100644
 --- a/module/module-agent/cloud_call.go
 +++ b/module/module-agent/cloud_call.go
 @@ -22,6 +22,8 @@ import (
@@ -789,7 +789,19 @@ index 0357f2d..cbb0b28 100644
  	bridge := &cloudPCMBridge{health: health}
  	defer bridge.close()
  	playbackContext, stopPlayback := context.WithCancel(ctx)
-@@ -443,6 +517,10 @@ func (a *agent) serveCloudCall(
+@@ -423,6 +497,11 @@ func (a *agent) serveCloudCall(
+ 	go bridge.playUplink(playbackContext)
+ 	mediaStarted := false
+ 	_ = socket.WriteText(cloudStatusForAction("agent_ready", "", descriptor, cloudCallAction{}))
++	var carrier *mu300CloudCarrier
++	if a.profile.Name == "mu300-openwrt" {
++		carrier = &mu300CloudCarrier{a: a, ctx: ctx, socket: socket, descriptor: descriptor}
++		go carrier.watch()
++	}
+ 
+ 	watchEnded := make(chan struct{})
+ 	go func() {
+@@ -443,6 +522,10 @@ func (a *agent) serveCloudCall(
  					a.mu.RLock()
  					alive = a.calls.Active != nil && a.calls.Active.Direction == "outgoing"
  					a.mu.RUnlock()
@@ -800,7 +812,7 @@ index 0357f2d..cbb0b28 100644
  					seenOutgoing = seenOutgoing || alive
  					if !seenOutgoing && time.Since(missingSince) < 20*time.Second {
  						continue
-@@ -473,6 +551,9 @@ func (a *agent) serveCloudCall(
+@@ -473,6 +556,9 @@ func (a *agent) serveCloudCall(
  				_ = bridge.write(payload)
  			}
  		case cloudOpcodeText:
@@ -810,7 +822,7 @@ index 0357f2d..cbb0b28 100644
  			control, err := decodeCloudCallActionForDescriptor(payload, descriptor)
  			if err != nil {
  				_ = socket.WriteText(cloudStatus("action_error", err.Error()))
-@@ -483,6 +564,10 @@ func (a *agent) serveCloudCall(
+@@ -483,6 +569,10 @@ func (a *agent) serveCloudCall(
  			a.debug.add("cloud-call-control", "received", "收到公网通话控制", "", fields)
  			switch control.Action {
  			case "answer":
@@ -821,7 +833,7 @@ index 0357f2d..cbb0b28 100644
  				startMedia := false
  				if !mediaStarted {
  					bridge.setMediaProtocol(control.MediaProtocol)
-@@ -501,19 +586,27 @@ func (a *agent) serveCloudCall(
+@@ -501,19 +591,30 @@ func (a *agent) serveCloudCall(
  						a.voice.mu.Unlock()
  					}
  				}
@@ -830,6 +842,9 @@ index 0357f2d..cbb0b28 100644
 +				}
  				health.markAnswerAcknowledged(time.Now())
  				_ = socket.WriteText(cloudStatusForAction(cloudPCMMilestoneAnswerOK, "", descriptor, control))
++				if carrier != nil {
++					carrier.authorizeAndReport()
++				}
  				a.debug.add("cloud-call-control", "completed", "公网接听命令已执行", "", fields)
 +				if startMedia && a.profile.Name == "mu300-openwrt" && descriptor.Direction == "outgoing" &&
 +					control.EarlyMediaVersion != 0 && !control.EarlyMediaNegotiated &&
@@ -851,7 +866,7 @@ index 0357f2d..cbb0b28 100644
  							a.debug.add("cloud-call", "error", "同步接听所有权失败", err.Error(), map[string]string{"call_id": descriptor.CallID, "owner": control.Owner})
  						}
  					}()
-@@ -527,9 +620,22 @@ func (a *agent) serveCloudCall(
+@@ -527,9 +628,22 @@ func (a *agent) serveCloudCall(
  				}
  				_ = socket.WriteText(cloudStatusForAction("rejected", "", descriptor, control))
  				a.debug.add("cloud-call-control", "completed", "公网拒接命令已执行", "", fields)
@@ -875,7 +890,7 @@ index 0357f2d..cbb0b28 100644
  				if a.profile.AndroidTelecom {
  					a.debug.add("cloud-call-control", "modem_executing", "执行挂断命令", a.callControlBackendDescription(), fields)
  					if err := a.executeIncomingCloudCallAction(control, "end"); err != nil {
-@@ -539,7 +645,9 @@ func (a *agent) serveCloudCall(
+@@ -539,7 +653,9 @@ func (a *agent) serveCloudCall(
  					}
  					_ = socket.WriteText(cloudStatusForAction("ended", "", descriptor, control))
  					a.debug.add("cloud-call-control", "completed", "公网挂断已由 Android Telecom 接受", "", fields)
@@ -886,7 +901,7 @@ index 0357f2d..cbb0b28 100644
  					return true
  				}
  				a.debug.add("cloud-call-control", "modem_executing", "执行挂断并确认基带状态", "ATH（失败时回退 AT+CHUP）→ AT+CLCC", fields)
-@@ -552,7 +660,9 @@ func (a *agent) serveCloudCall(
+@@ -552,7 +668,9 @@ func (a *agent) serveCloudCall(
  				_ = socket.WriteText(cloudStatusForAction("ended", "", descriptor, control))
  				fields["clcc_attempts"] = fmt.Sprintf("%d", attempts)
  				a.debug.add("cloud-call-control", "completed", "公网挂断已由 CLCC 确认", lastCLCC, fields)
@@ -897,7 +912,7 @@ index 0357f2d..cbb0b28 100644
  				return true
  			}
  		}
-@@ -568,6 +678,15 @@ func (a *agent) callControlBackendDescription() string {
+@@ -568,6 +686,15 @@ func (a *agent) callControlBackendDescription() string {
  }
  
  func (a *agent) executeIncomingCloudCallAction(control cloudCallAction, action string) error {
@@ -913,7 +928,23 @@ index 0357f2d..cbb0b28 100644
  	if !a.profile.AndroidTelecom {
  		switch action {
  		case "answer":
-@@ -775,6 +894,12 @@ func (a *agent) connectCloudPCM(
+@@ -759,8 +886,11 @@ func (a *agent) connectCloudPCM(
+ 	descriptor cloudCallDescriptor,
+ 	health *cloudMediaHealthTracker,
+ ) {
++	diagnostics := newMU300PCMDiagnostics(a, descriptor)
++	attempt := 0
+ 	pcmEndpoint, endpointErr := a.voicePCMEndpoint()
+ 	if endpointErr != nil {
++		diagnostics.failure("configuration", attempt, endpointErr, time.Now())
+ 		_ = socket.WriteText(cloudStatus("action_error", "PCM 后端配置无效"))
+ 		a.debug.add("cloud-call", "failed", "PCM 后端配置无效", endpointErr.Error(),
+ 			cloudCallTraceFields(descriptor, cloudCallAction{}))
+@@ -772,25 +902,39 @@ func (a *agent) connectCloudPCM(
+ 	consecutiveReadTimeouts := 0
+ 	for ctx.Err() == nil && a.cloudCallDescriptorAlive(descriptor) {
+ 		if !everConnected && time.Now().After(initialDeadline) {
++			diagnostics.failure("startup_timeout", attempt, context.DeadlineExceeded, time.Now())
  			_ = socket.WriteText(cloudStatus("action_error", "模块 PCM 启动超时"))
  			return
  		}
@@ -925,21 +956,57 @@ index 0357f2d..cbb0b28 100644
 +		}
  		// 只等待 7580 开始监听，随后立即建立客户端连接。完整 ready 状态必须
  		// 在 AIRSIMPCM1/AIRSIMREADY 握手和双向线程启动后才成立。
++		attempt++
++		phase := "route"
  		connection, err := establishCloudPCMConnection(
-@@ -823,7 +948,11 @@ func (a *agent) connectCloudPCM(
+ 			ctx,
+ 			a.ensureVoiceRouteListening,
+ 			func(ctx context.Context) (net.Conn, error) {
++				phase = "connect"
+ 				dialer := net.Dialer{Timeout: 2 * time.Second}
+ 				return dialer.DialContext(ctx, "tcp", pcmEndpoint)
+ 			},
+ 		)
+ 		if err != nil {
+ 			consecutiveDialFailures++
+-			a.debug.add("voice-backend", "connect_failed", "连接三星 PCM 后端失败", err.Error(), map[string]string{
+-				"backend": string(a.voiceBackend.kind),
+-				"attempt": fmt.Sprintf("%d", consecutiveDialFailures),
+-			})
++			if diagnostics != nil {
++				diagnostics.failure(phase, attempt, err, time.Now())
++			} else {
++				a.debug.add("voice-backend", "connect_failed", "连接三星 PCM 后端失败", err.Error(), map[string]string{
++					"backend": string(a.voiceBackend.kind),
++					"attempt": fmt.Sprintf("%d", consecutiveDialFailures),
++				})
++			}
+ 			// helper 曾经 ready 但监听端口已经消失时，旧实现会一直拨一个
+ 			// 不存在的 7580。连续失败后只重建 D4/D5/D6，不重置 USB/ECM。
+ 			if consecutiveDialFailures >= 3 {
+@@ -823,25 +967,48 @@ func (a *agent) connectCloudPCM(
  			cloudPCMMilestoneListening, "",
  			cloudPCMTransmissionStatsFromHealth(health.snapshot()),
  		))
 -		if err := cloudPCMHandshake(connection); err != nil {
+-			a.debug.add("voice-backend", "handshake_failed", "三星 PCM 握手失败", err.Error(), map[string]string{
+-				"backend": string(a.voiceBackend.kind),
+-			})
 +		handshakeTimeout := 3 * time.Second
 +		if a.voiceBackend.kind == voiceBackendMU300 {
 +			handshakeTimeout = 15 * time.Second
 +		}
 +		if err := cloudPCMHandshakeWithTimeout(connection, handshakeTimeout); err != nil {
- 			a.debug.add("voice-backend", "handshake_failed", "三星 PCM 握手失败", err.Error(), map[string]string{
- 				"backend": string(a.voiceBackend.kind),
- 			})
-@@ -833,6 +962,14 @@ func (a *agent) connectCloudPCM(
++			if diagnostics != nil {
++				diagnostics.failure("handshake", attempt, err, time.Now())
++			} else {
++				a.debug.add("voice-backend", "handshake_failed", "三星 PCM 握手失败", err.Error(), map[string]string{
++					"backend": string(a.voiceBackend.kind),
++				})
++			}
+ 			_ = connection.Close()
+ 			if !waitCloudRetry(ctx, time.Second) {
+ 				return
  			}
  			continue
  		}
@@ -952,9 +1019,45 @@ index 0357f2d..cbb0b28 100644
 +			continue
 +		}
  		a.markVoiceBackendHandshakeReady()
- 		a.debug.add("voice-backend", "ready", "三星 PCM 媒体会话已建立", "", map[string]string{
- 			"backend": string(a.voiceBackend.kind),
-@@ -952,7 +1089,12 @@ func (a *agent) startOutgoingCloudPCM(
+-		a.debug.add("voice-backend", "ready", "三星 PCM 媒体会话已建立", "", map[string]string{
+-			"backend": string(a.voiceBackend.kind),
+-		})
++		if diagnostics != nil {
++			diagnostics.ready(attempt)
++		} else {
++			a.debug.add("voice-backend", "ready", "三星 PCM 媒体会话已建立", "", map[string]string{
++				"backend": string(a.voiceBackend.kind),
++			})
++		}
+ 		consecutiveDialFailures = 0
+ 		everConnected = true
+ 		bridge.set(connection)
+ 		health.beginMedia(time.Now())
+-		_ = socket.WriteText(cloudStatus(cloudPCMMilestoneActive, ""))
++		// MU300 carrier ACTIVE is reported independently by the authorized session.
++		if a.profile.Name != "mu300-openwrt" {
++			_ = socket.WriteText(cloudStatus(cloudPCMMilestoneActive, ""))
++		}
+ 		_ = socket.WriteText(cloudPCMStatus(cloudPCMMilestoneReady, "", cloudPCMTransmissionStatsFromHealth(health.snapshot())))
+ 		buffer := make([]byte, 4096)
+ 		framer := cloudPCMFramer{}
+@@ -856,6 +1023,7 @@ func (a *agent) connectCloudPCM(
+ 				for _, frame := range framer.append(buffer[:count]) {
+ 					outbound := bridge.frameDownlink(frame, time.Now())
+ 					if err := socket.WriteBinary(outbound); err != nil {
++						diagnostics.failure("stream_write", attempt, err, time.Now())
+ 						bridge.clear(connection)
+ 						return
+ 					}
+@@ -902,6 +1070,7 @@ func (a *agent) connectCloudPCM(
+ 				}
+ 			}
+ 			if readErr != nil {
++				diagnostics.failure("stream_read", attempt, readErr, time.Now())
+ 				decision := cloudMediaRebuildConnectionLost
+ 				message := "PCM 连接中断，正在重新连接"
+ 				if shouldRecoverCloudPCM(readErr, health.snapshot().DownlinkBytes) {
+@@ -952,7 +1121,12 @@ func (a *agent) startOutgoingCloudPCM(
  	bridge *cloudPCMBridge,
  	descriptor cloudCallDescriptor,
  	health *cloudMediaHealthTracker,
@@ -967,7 +1070,7 @@ index 0357f2d..cbb0b28 100644
  	deadline := time.Now().Add(3 * time.Minute)
  	ticker := time.NewTicker(250 * time.Millisecond)
  	defer ticker.Stop()
-@@ -1057,7 +1199,11 @@ func (framer *cloudPCMFramer) append(chunk []byte) [][]byte {
+@@ -1057,7 +1231,11 @@ func (framer *cloudPCMFramer) append(chunk []byte) [][]byte {
  func (framer *cloudPCMFramer) buffered() int { return len(framer.pending) }
  
  func cloudPCMHandshake(connection net.Conn) error {
@@ -980,7 +1083,7 @@ index 0357f2d..cbb0b28 100644
  	if _, err := connection.Write([]byte("AIRSIMPCM1\n")); err != nil {
  		return err
  	}
-@@ -1180,6 +1326,8 @@ func (socket *cloudWebSocket) writeMessage(opcode byte, payload []byte) error {
+@@ -1180,6 +1358,8 @@ func (socket *cloudWebSocket) writeMessage(opcode byte, payload []byte) error {
  	}
  	socket.writeMu.Lock()
  	defer socket.writeMu.Unlock()
@@ -4085,10 +4188,10 @@ index 0000000..00e990d
 +}
 diff --git a/module/module-agent/mu300_cloud_negotiation_test.go b/module/module-agent/mu300_cloud_negotiation_test.go
 new file mode 100644
-index 0000000..8c260fe
+index 0000000..1a8692a
 --- /dev/null
 +++ b/module/module-agent/mu300_cloud_negotiation_test.go
-@@ -0,0 +1,231 @@
+@@ -0,0 +1,228 @@
 +package main
 +
 +import (
@@ -4266,10 +4369,7 @@ index 0000000..8c260fe
 +				t.Fatal("READY produced active before modem answered")
 +			}
 +		} else {
-+			op, payload, e = peer.ReadMessage()
-+			if e != nil || op != cloudOpcodeText || !strings.Contains(string(payload), `"status":"active"`) {
-+				t.Fatal("real ACTIVE not reported", e, string(payload))
-+			}
++			// PCM alone never publishes carrier ACTIVE; the authenticated session does.
 +			op, payload, e = peer.ReadMessage()
 +			if e != nil || op != cloudOpcodeText || !strings.Contains(string(payload), "pcm_ready") {
 +				t.Fatal("no ready", e)
@@ -11848,5 +11948,875 @@ index 0000000..dd9404f
 +				t.Fatal("shared timeout changed")
 +			}
 +		})
++	}
++}
+diff --git a/module/module-agent/mu300_cloud_carrier.go b/module/module-agent/mu300_cloud_carrier.go
+new file mode 100644
+index 0000000..3f416d8
+--- /dev/null
++++ b/module/module-agent/mu300_cloud_carrier.go
+@@ -0,0 +1,104 @@
++package main
++
++import (
++	"context"
++	"sync"
++	"time"
++)
++
++// One reporter per authenticated WebSocket. The client must first authorize
++// media via a successful answer action; neither that ACK nor PCM is call state.
++type mu300CloudCarrier struct {
++	a          *agent
++	ctx        context.Context
++	socket     *cloudWebSocket
++	descriptor cloudCallDescriptor
++	mu         sync.Mutex
++	authorized bool
++	reported   bool
++}
++
++func (r *mu300CloudCarrier) authorizeAndReport() {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	replay := r.authorized
++	r.authorized = true
++	r.reportLocked(replay)
++}
++
++func (r *mu300CloudCarrier) report() {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	r.reportLocked(false)
++}
++
++func (r *mu300CloudCarrier) reportLocked(replay bool) {
++	if !r.authorized || r.reported && !replay || r.ctx.Err() != nil || !r.a.mu300CloudCarrierConnected(r.descriptor) {
++		return
++	}
++	if err := r.socket.WriteText(cloudStatusForAction(cloudPCMMilestoneActive, "", r.descriptor, cloudCallAction{})); err == nil {
++		r.reported = true
++	}
++}
++
++func (r *mu300CloudCarrier) watch() {
++	ticker := time.NewTicker(250 * time.Millisecond)
++	defer ticker.Stop()
++	for r.ctx.Err() == nil {
++		// Subscribe before reading state, so a transition between these steps is
++		// either observed now or wakes the next pass. Polling covers missed events.
++		r.a.mu.RLock()
++		changed := r.a.callChanged
++		r.a.mu.RUnlock()
++		r.report()
++		select {
++		case <-r.ctx.Done():
++			return
++		case <-changed:
++		case <-ticker.C:
++		}
++	}
++}
++
++func (a *agent) mu300CloudCarrierConnected(d cloudCallDescriptor) bool {
++	if a.profile.Name != "mu300-openwrt" || d.CallID == "" || d.CallUUID == "" || d.Generation == 0 || a.push == nil {
++		return false
++	}
++	current, ok := a.currentCloudCallDescriptor()
++	if !ok || !sameCloudAudioIdentity(current, d) || current.LocalCallID != d.LocalCallID || current.Direction != d.Direction || current.RelayURL != d.RelayURL || current.CallSecret != d.CallSecret {
++		return false
++	}
++	a.push.mu.Lock()
++	enabled := a.push.cloudEnabledLocked() && d.RelayURL != "" && a.push.config.RelayURL == d.RelayURL
++	a.push.mu.Unlock()
++	if !enabled {
++		return false
++	}
++	id := d.CallID
++	switch d.Direction {
++	case "outgoing":
++		if d.LocalCallID == "" {
++			return false
++		}
++		id = d.LocalCallID
++	case "incoming":
++	default:
++		return false
++	}
++	a.mu.RLock()
++	defer a.mu.RUnlock()
++	age := time.Since(a.mu300EarlyPollAt)
++	if a.mu300EarlyPollAt.IsZero() || age < 0 || age > 2500*time.Millisecond || a.calls.LastPollError != "" {
++		return false
++	}
++	// A call retained only by the missing-snapshot grace is not a fresh ACTIVE.
++	if _, missing := a.mu300GoneSince[id]; missing {
++		return false
++	}
++	for _, c := range a.mu300Calls {
++		if c.ID == id && c.Direction == d.Direction && c.EndedAt == nil && (c.State == "active" || c.State == "held") {
++			return true
++		}
++	}
++	return false
++}
+diff --git a/module/module-agent/mu300_cloud_carrier_test.go b/module/module-agent/mu300_cloud_carrier_test.go
+new file mode 100644
+index 0000000..0424e84
+--- /dev/null
++++ b/module/module-agent/mu300_cloud_carrier_test.go
+@@ -0,0 +1,341 @@
++package main
++
++import (
++	"bufio"
++	"context"
++	"encoding/json"
++	"io"
++	"net"
++	"testing"
++	"time"
++)
++
++func TestMU300CloudCarrierActiveBeforePCMHandshake(t *testing.T) {
++	a, d := cloudEarlyAgentFixture(t)
++	d.RelayURL = "https://relay.example"
++	a.cloudCallCurrent = &d
++	a.push.mu.Lock()
++	a.push.config.RelayURL = d.RelayURL
++	a.push.config.LocalMode = false
++	a.push.mu.Unlock()
++	a.mu.Lock()
++	c := a.mu300Calls[1]
++	c.State = "active"
++	a.mu300Calls[1] = c
++	a.mu300EarlyPollAt = time.Now()
++	a.mu.Unlock()
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer listener.Close()
++	a.voiceBackend.endpoint = listener.Addr().String()
++	handshake := make(chan struct{})
++	release := make(chan struct{})
++	defer close(release)
++	go func() {
++		conn, e := listener.Accept()
++		if e != nil {
++			return
++		}
++		defer conn.Close()
++		hello := make([]byte, len("AIRSIMPCM1\n"))
++		if _, err := io.ReadFull(conn, hello); err == nil && string(hello) == "AIRSIMPCM1\n" {
++			close(handshake)
++		}
++		<-release
++	}()
++	server, client := net.Pipe()
++	defer server.Close()
++	defer client.Close()
++	socket := &cloudWebSocket{conn: server, reader: bufio.NewReader(server)}
++	peer := &cloudWebSocket{conn: client, reader: bufio.NewReader(client)}
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	done := make(chan struct{})
++	go func() { defer close(done); a.serveCloudCall(ctx, socket, d, newCloudMediaHealthTracker(time.Now(), d)) }()
++	defer func() {
++		cancel()
++		server.Close()
++		client.Close()
++		select {
++		case <-done:
++		case <-time.After(time.Second):
++			t.Error("session did not exit")
++		}
++	}()
++	client.SetReadDeadline(time.Now().Add(2 * time.Second))
++	if _, _, err = peer.ReadMessage(); err != nil {
++		t.Fatal(err)
++	}
++	answer, _ := json.Marshal(map[string]any{"action": "answer", "call_id": d.CallID, "call_uuid": d.CallUUID, "generation": d.Generation, "owner": "iphone"})
++	if err = peer.WriteText(answer); err != nil {
++		t.Fatal(err)
++	}
++	for {
++		_, raw, e := peer.ReadMessage()
++		if e != nil {
++			t.Fatalf("carrier ACTIVE must arrive without PCM READY: %v", e)
++		}
++		var value map[string]any
++		if json.Unmarshal(raw, &value) != nil {
++			t.Fatal("not JSON")
++		}
++		if value["status"] == "active" {
++			if value["call_id"] != d.CallID || value["call_uuid"] != d.CallUUID || value["generation"] != float64(d.Generation) {
++				t.Fatal("carrier identity missing", string(raw))
++			}
++			break
++		}
++		if value["status"] == "pcm_ready" {
++			t.Fatal("carrier status waited for PCM")
++		}
++	}
++	// Consume the listening status so the worker can reach its stalled handshake.
++	for {
++		_, raw, err := peer.ReadMessage()
++		if err != nil {
++			t.Fatal(err)
++		}
++		var v map[string]any
++		if err := json.Unmarshal(raw, &v); err != nil {
++			t.Fatal(err)
++		}
++		if v["status"] == "pcm_ready" {
++			t.Fatal("fake PCM READY")
++		}
++		if v["status"] == "pcm_listening" {
++			break
++		}
++	}
++	select {
++	case <-handshake:
++	case <-time.After(time.Second):
++		t.Fatal("PCM did not reach stalled handshake")
++	}
++	if err := peer.WriteText(answer); err != nil {
++		t.Fatal(err)
++	}
++	for _, status := range []string{"answer_ok", "active"} {
++		_, raw, err := peer.ReadMessage()
++		if err != nil {
++			t.Fatal(err)
++		}
++		var v map[string]any
++		if err := json.Unmarshal(raw, &v); err != nil {
++			t.Fatal(err)
++		}
++		if v["status"] != status || v["call_id"] != d.CallID || v["call_uuid"] != d.CallUUID || v["generation"] != float64(d.Generation) {
++			t.Fatalf("incorrect replay while PCM blocked: %s", raw)
++		}
++	}
++
++}
++
++func carrierFixture(t *testing.T, direction string) (*agent, cloudCallDescriptor) {
++	t.Helper()
++	a := testMU300Calls(t, func(string, time.Duration) (string, error) {
++		t.Fatal("carrier observation issued modem command")
++		return "", nil
++	})
++	d := cloudCallDescriptor{CallID: "incoming-native", CallUUID: "fixture-uuid", Generation: 7, Direction: direction, RelayURL: "https://relay.example", CallSecret: "fixture-session-secret"}
++	id := d.CallID
++	if direction == "outgoing" {
++		d.CallID = "relay-call"
++		d.LocalCallID = "outgoing-native"
++		id = d.LocalCallID
++	}
++	a.cloudCallCurrent = &d
++	a.push.config.RelayURL = d.RelayURL
++	a.mu300Calls = map[int]callRecord{1: {ID: id, Index: 1, Direction: direction, State: "active"}}
++	a.mu300EarlyPollAt = time.Now()
++	a.callChanged = make(chan struct{})
++	return a, d
++}
++
++func TestMU300CloudCarrierRequiresFreshExactCallAndConfiguration(t *testing.T) {
++	for _, direction := range []string{"incoming", "outgoing"} {
++		for _, scenario := range []string{"active", "held", "dialing", "alerting", "incoming", "ending", "ended", "ended-at", "missing", "other-call", "other-direction", "missing-grace", "poll-error", "zero-time", "stale-time", "future-time", "old-generation", "other-uuid", "other-relay-id", "other-local-id", "other-relay", "other-secret", "no-session", "local-mode", "reconfigured", "zero-generation"} {
++			t.Run(direction+"/"+scenario, func(t *testing.T) {
++				a, d := carrierFixture(t, direction)
++				c := a.mu300Calls[1]
++				switch scenario {
++				case "held", "dialing", "alerting", "incoming", "ending", "ended":
++					c.State = scenario
++				case "ended-at":
++					ended := time.Now()
++					c.EndedAt = &ended
++				case "missing":
++					a.mu300Calls = nil
++				case "other-call":
++					c.ID = "replacement"
++				case "other-direction":
++					c.Direction = "other"
++				case "missing-grace":
++					a.mu300GoneSince = map[string]time.Time{c.ID: time.Now()}
++				case "poll-error":
++					a.calls.LastPollError = "fixture-query-error"
++				case "zero-time":
++					a.mu300EarlyPollAt = time.Time{}
++				case "stale-time":
++					a.mu300EarlyPollAt = time.Now().Add(-3 * time.Second)
++				case "future-time":
++					a.mu300EarlyPollAt = time.Now().Add(time.Second)
++				case "old-generation":
++					d.Generation--
++				case "other-uuid":
++					d.CallUUID = "other"
++				case "other-relay-id":
++					d.CallID = "other"
++				case "other-local-id":
++					d.LocalCallID = "other"
++				case "other-relay":
++					d.RelayURL = "https://other.example"
++				case "other-secret":
++					d.CallSecret = "other"
++				case "no-session":
++					a.cloudCallCurrent = nil
++				case "local-mode":
++					a.push.config.LocalMode = true
++				case "reconfigured":
++					a.push.config.RelayURL = "https://other.example"
++				case "zero-generation":
++					d.Generation = 0
++				}
++				if a.mu300Calls != nil {
++					a.mu300Calls[1] = c
++				}
++				if got := a.mu300CloudCarrierConnected(d); got != (scenario == "active" || scenario == "held") {
++					t.Fatalf("unexpected connected=%v", got)
++				}
++			})
++		}
++	}
++}
++
++func carrierReporterFixture(t *testing.T) (*agent, *mu300CloudCarrier, <-chan map[string]any, context.CancelFunc) {
++	t.Helper()
++	a, d := carrierFixture(t, "outgoing")
++	server, client := net.Pipe()
++	ctx, cancel := context.WithCancel(context.Background())
++	r := &mu300CloudCarrier{a: a, ctx: ctx, socket: &cloudWebSocket{conn: server, reader: bufio.NewReader(server)}, descriptor: d}
++	messages := make(chan map[string]any, 16)
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		peer := &cloudWebSocket{conn: client, reader: bufio.NewReader(client)}
++		for {
++			_, raw, err := peer.ReadMessage()
++			if err != nil {
++				return
++			}
++			var v map[string]any
++			if json.Unmarshal(raw, &v) == nil {
++				select {
++				case messages <- v:
++				case <-ctx.Done():
++					return
++				}
++			}
++		}
++	}()
++	t.Cleanup(func() { cancel(); server.Close(); client.Close(); <-done })
++	return a, r, messages, cancel
++}
++
++func requireCarrierMessage(t *testing.T, r *mu300CloudCarrier, messages <-chan map[string]any) {
++	t.Helper()
++	select {
++	case v := <-messages:
++		if v["status"] != "active" || v["call_id"] != r.descriptor.CallID || v["call_uuid"] != r.descriptor.CallUUID || v["generation"] != float64(r.descriptor.Generation) {
++			t.Fatal("incorrect carrier message", v)
++		}
++	case <-time.After(time.Second):
++		t.Fatal("no carrier event")
++	}
++}
++func requireNoCarrierMessage(t *testing.T, messages <-chan map[string]any) {
++	t.Helper()
++	select {
++	case v := <-messages:
++		t.Fatal("unexpected carrier message", v)
++	case <-time.After(30 * time.Millisecond):
++	}
++}
++
++func TestMU300CloudCarrierAuthorizationDedupAndReplay(t *testing.T) {
++	a, r, messages, cancel := carrierReporterFixture(t)
++	r.report()
++	requireNoCarrierMessage(t, messages)
++	r.authorizeAndReport()
++	requireCarrierMessage(t, r, messages)
++	for i := 0; i < 5; i++ {
++		r.report()
++	}
++	requireNoCarrierMessage(t, messages)
++	r.authorizeAndReport()
++	requireCarrierMessage(t, r, messages)
++	a.mu.Lock()
++	a.mu300Calls = nil
++	a.mu.Unlock()
++	r.authorizeAndReport()
++	requireNoCarrierMessage(t, messages)
++	cancel()
++	r.authorizeAndReport()
++	requireNoCarrierMessage(t, messages)
++}
++
++func TestMU300CloudCarrierObserverWorksWithoutPCMAndMissedEvent(t *testing.T) {
++	for _, event := range []bool{false, true} {
++		name := "poll"
++		if event {
++			name = "event"
++		}
++		t.Run(name, func(t *testing.T) {
++			a, r, messages, cancel := carrierReporterFixture(t)
++			a.mu.Lock()
++			c := a.mu300Calls[1]
++			c.State = "alerting"
++			a.mu300Calls[1] = c
++			a.mu.Unlock()
++			r.authorizeAndReport()
++			requireNoCarrierMessage(t, messages)
++			done := make(chan struct{})
++			go func() { defer close(done); r.watch() }()
++			requireNoCarrierMessage(t, messages)
++			a.mu.Lock()
++			c.State = "active"
++			a.mu300Calls[1] = c
++			a.mu300EarlyPollAt = time.Now()
++			if event {
++				a.notifyCallChangedLocked()
++			}
++			a.mu.Unlock()
++			requireCarrierMessage(t, r, messages)
++			cancel()
++			select {
++			case <-done:
++			case <-time.After(time.Second):
++				t.Fatal("observer leaked")
++			}
++		})
++	}
++}
++
++func TestMU300CloudCarrierNewSocketReplaysOnlyAfterAuthorization(t *testing.T) {
++	a, r, messages, _ := carrierReporterFixture(t)
++	r.authorizeAndReport()
++	requireCarrierMessage(t, r, messages)
++	next := &mu300CloudCarrier{a: a, ctx: r.ctx, socket: r.socket, descriptor: r.descriptor}
++	next.report()
++	requireNoCarrierMessage(t, messages)
++	next.authorizeAndReport()
++	requireCarrierMessage(t, next, messages)
++	a.cloudCallMu.Lock()
++	replacement := *a.cloudCallCurrent
++	replacement.Generation++
++	a.cloudCallCurrent = &replacement
++	a.cloudCallMu.Unlock()
++	next.authorizeAndReport()
++	requireNoCarrierMessage(t, messages)
++}
+diff --git a/module/module-agent/mu300_pcm_diagnostics.go b/module/module-agent/mu300_pcm_diagnostics.go
+new file mode 100644
+index 0000000..9cd24a2
+--- /dev/null
++++ b/module/module-agent/mu300_pcm_diagnostics.go
+@@ -0,0 +1,79 @@
++package main
++
++import (
++	"context"
++	"crypto/sha256"
++	"encoding/hex"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"syscall"
++	"time"
++)
++
++// Owned by one duplex PCM worker. Diagnostics never drive media recovery.
++// No raw endpoint, error text, call identity, credentials or PCM are logged.
++type mu300PCMDiagnostics struct {
++	log      *debugLog
++	session  string
++	last     map[string]time.Time
++	failures map[string]uint64
++}
++
++func newMU300PCMDiagnostics(a *agent, d cloudCallDescriptor) *mu300PCMDiagnostics {
++	if a.profile.Name != "mu300-openwrt" {
++		return nil
++	}
++	digest := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d", d.CallID, d.CallUUID, d.Generation)))
++	return &mu300PCMDiagnostics{log: &a.debug, session: hex.EncodeToString(digest[:8]), last: make(map[string]time.Time), failures: make(map[string]uint64)}
++}
++
++func mu300PCMErrorKind(err error) string {
++	switch {
++	case errors.Is(err, context.Canceled):
++		return "canceled"
++	case errors.Is(err, context.DeadlineExceeded):
++		return "timeout"
++	case errors.Is(err, syscall.ECONNREFUSED):
++		return "connection_refused"
++	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
++		return "eof"
++	case errors.Is(err, net.ErrClosed), errors.Is(err, io.ErrClosedPipe):
++		return "closed"
++	}
++	var timeout net.Error
++	if errors.As(err, &timeout) && timeout.Timeout() {
++		return "timeout"
++	}
++	return "io_or_protocol"
++}
++
++func (d *mu300PCMDiagnostics) failure(phase string, attempt int, err error, now time.Time) {
++	if d == nil {
++		return
++	}
++	switch phase {
++	case "configuration", "route", "connect", "handshake", "stream_read", "stream_write", "startup_timeout":
++	default:
++		return // bounded keys, never accept arbitrary text from a peer
++	}
++	d.failures[phase]++
++	if last, ok := d.last[phase]; ok && now.Sub(last) < 5*time.Second {
++		return
++	}
++	d.last[phase] = now
++	d.log.add("mu300-pcm", "failure", "MU300 云端 PCM 阶段异常", "", map[string]string{
++		"phase": phase, "attempt": fmt.Sprint(attempt), "failures": fmt.Sprint(d.failures[phase]),
++		"error_kind": mu300PCMErrorKind(err), "session": d.session, "mode": "duplex",
++	})
++}
++
++func (d *mu300PCMDiagnostics) ready(attempt int) {
++	if d == nil {
++		return
++	}
++	d.log.add("mu300-pcm", "ready", "MU300 云端 PCM 握手完成", "", map[string]string{
++		"phase": "handshake", "attempt": fmt.Sprint(attempt), "session": d.session, "mode": "duplex",
++	})
++}
+diff --git a/module/module-agent/mu300_pcm_diagnostics_test.go b/module/module-agent/mu300_pcm_diagnostics_test.go
+new file mode 100644
+index 0000000..bf3cd58
+--- /dev/null
++++ b/module/module-agent/mu300_pcm_diagnostics_test.go
+@@ -0,0 +1,203 @@
++package main
++
++import (
++	"bufio"
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"strings"
++	"syscall"
++	"testing"
++	"time"
++)
++
++func TestMU300PCMDiagnosticsBoundedAndRedacted(t *testing.T) {
++	a, desc := carrierFixture(t, "outgoing")
++	desc.CallID = "private-call-id"
++	desc.CallUUID = "private-uuid"
++	desc.CallSecret = "private-secret"
++	d := newMU300PCMDiagnostics(a, desc)
++	now := time.Now()
++	secret := errors.New("token=private-secret tcp://private-endpoint private-number private-PCM")
++	for i := 1; i <= 100; i++ {
++		d.failure("connect", i, secret, now)
++	}
++	d.failure("handshake", 101, secret, now)
++	d.failure("connect", 102, secret, now.Add(5*time.Second))
++	d.failure("unknown-private-stage", 103, secret, now)
++	events, _, _ := a.debug.snapshot(0, 0)
++	if len(events) != 3 {
++		t.Fatalf("wanted bounded per-phase events, got %d", len(events))
++	}
++	if events[2].Fields["failures"] != "101" || events[2].Fields["attempt"] != "102" {
++		t.Fatal(events[2])
++	}
++	raw, _ := json.Marshal(events)
++	if strings.Contains(string(raw), "private-") {
++		t.Fatal("sensitive error or identity leaked")
++	}
++	if len(events[0].Fields["session"]) != 16 {
++		t.Fatal("missing opaque correlation")
++	}
++	d.ready(102)
++	events, _, _ = a.debug.snapshot(0, 0)
++	if len(events) != 4 || events[3].Direction != "ready" {
++		t.Fatal("ready suppressed by failure throttle")
++	}
++	a.profile.Name = "other"
++	if newMU300PCMDiagnostics(a, desc) != nil {
++		t.Fatal("diagnostics changed another platform")
++	}
++	var disabled *mu300PCMDiagnostics
++	disabled.failure("connect", 1, secret, now)
++	disabled.ready(1)
++}
++
++func TestMU300PCMErrorClassification(t *testing.T) {
++	for _, tc := range []struct {
++		err  error
++		want string
++	}{
++		{context.Canceled, "canceled"}, {context.DeadlineExceeded, "timeout"},
++		{fmt.Errorf("wrapped: %w", syscall.ECONNREFUSED), "connection_refused"},
++		{io.EOF, "eof"}, {io.ErrUnexpectedEOF, "eof"}, {net.ErrClosed, "closed"},
++		{io.ErrClosedPipe, "closed"}, {errors.New("untrusted text"), "io_or_protocol"},
++	} {
++		if got := mu300PCMErrorKind(tc.err); got != tc.want {
++			t.Fatalf("got %s want %s", got, tc.want)
++		}
++	}
++}
++
++func TestMU300PCMStageDiagnosticsLoopback(t *testing.T) {
++	for _, scenario := range []string{"connect", "handshake", "stream_read"} {
++		t.Run(scenario, func(t *testing.T) {
++			a, d := cloudEarlyAgentFixture(t)
++			a.mu.Lock()
++			call := a.mu300Calls[1]
++			call.State = "active"
++			a.mu300Calls[1] = call
++			a.mu300EarlyPollAt = time.Now()
++			a.mu.Unlock()
++			listener, err := net.Listen("tcp", "127.0.0.1:0")
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer listener.Close()
++			a.voiceBackend.endpoint = listener.Addr().String()
++			backendDone := make(chan struct{})
++			if scenario == "connect" {
++				listener.Close()
++				close(backendDone)
++			} else {
++				go func() {
++					defer close(backendDone)
++					conn, e := listener.Accept()
++					if e != nil {
++						return
++					}
++					defer conn.Close()
++					conn.SetDeadline(time.Now().Add(time.Second))
++					hello := make([]byte, len("AIRSIMPCM1\n"))
++					if _, e = io.ReadFull(conn, hello); e != nil {
++						return
++					}
++					if scenario == "handshake" {
++						io.WriteString(conn, strings.Repeat("X", len("AIRSIMREADY")))
++						return
++					}
++					io.WriteString(conn, "AIRSIMREADY")
++					conn.Write(make([]byte, cloudPCMFrameBytes))
++				}()
++			}
++			server, client := net.Pipe()
++			socket := &cloudWebSocket{conn: server, reader: bufio.NewReader(server)}
++			peer := &cloudWebSocket{conn: client, reader: bufio.NewReader(client)}
++			ctx, cancel := context.WithCancel(context.Background())
++			health := newCloudMediaHealthTracker(time.Now(), d)
++			bridge := &cloudPCMBridge{health: health}
++			messages := make(chan []byte, 64)
++			binary := make(chan struct{}, 64)
++			readerDone := make(chan struct{})
++			go func() {
++				defer close(readerDone)
++				for {
++					op, raw, e := peer.ReadMessage()
++					if e != nil {
++						return
++					}
++					if op == cloudOpcodeBinary {
++						binary <- struct{}{}
++					} else {
++						messages <- raw
++					}
++				}
++			}()
++			done := make(chan struct{})
++			go func() { defer close(done); a.connectCloudPCM(ctx, socket, bridge, d, health) }()
++			defer func() {
++				cancel()
++				server.Close()
++				client.Close()
++				bridge.close()
++				listener.Close()
++				<-readerDone
++				select {
++				case <-done:
++				case <-time.After(2 * time.Second):
++					t.Error("PCM worker leaked")
++				}
++				<-backendDone
++			}()
++			deadline := time.Now().Add(2 * time.Second)
++			var observed []debugEvent
++			for time.Now().Before(deadline) {
++				events, _, _ := a.debug.snapshot(0, 0)
++				for _, event := range events {
++					if event.Category == "mu300-pcm" && event.Direction == "failure" && event.Fields["phase"] == scenario {
++						observed = events
++						break
++					}
++				}
++				if observed != nil {
++					break
++				}
++				time.Sleep(5 * time.Millisecond)
++			}
++			if observed == nil {
++				t.Fatalf("missing actual %s failure diagnostic", scenario)
++			}
++			ready, first := false, false
++			for _, event := range observed {
++				if event.Category == "mu300-pcm" && event.Direction == "ready" {
++					ready = true
++				}
++				if event.Direction == cloudPCMMilestoneFirstFrame {
++					first = true
++				}
++			}
++			if ready != (scenario == "stream_read") || first != (scenario == "stream_read") {
++				t.Fatal("PCM milestone does not match actual stream", ready, first)
++			}
++			if (len(binary) > 0) != (scenario == "stream_read") {
++				t.Fatal("fake or lost audio")
++			}
++			for len(messages) > 0 {
++				var status map[string]any
++				json.Unmarshal(<-messages, &status)
++				if status["status"] == "active" {
++					t.Fatal("diagnostics fabricated carrier ACTIVE")
++				}
++				if scenario != "stream_read" && (status["status"] == "pcm_ready" || status["status"] == "pcm_first_frame") {
++					t.Fatal("failure fabricated PCM readiness")
++				}
++			}
++			if a.mu300CloudCallState(d) != "active" {
++				t.Fatal("diagnostic ended the call")
++			}
++		})
++	}
++}
+diff --git a/module/module-agent/mu300_sms_receipt_lifecycle_test.go b/module/module-agent/mu300_sms_receipt_lifecycle_test.go
+new file mode 100644
+index 0000000..0dbac33
+--- /dev/null
++++ b/module/module-agent/mu300_sms_receipt_lifecycle_test.go
+@@ -0,0 +1,113 @@
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++)
++
++func TestMU300ConfirmedSMSReceiptSurvivesRestartWithoutNativeHistoryMutation(t *testing.T) {
++	a := smsFixture(t)
++	path := writeSMSFixture(t, a, "000001", "mt", "inbox fixture")
++	before, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	submits := 0
++	a.mu300SMS.runSend = func(context.Context, string) (string, error) { submits++; return "sent (reference 11)", nil }
++	if n, err := a.sendSMSMessage("15550000001", "outgoing fixture"); err != nil || n != 1 {
++		t.Fatal(n, err)
++	}
++	raw, err := os.ReadFile(filepath.Join(a.mu300SMS.state, "send.json"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	var receipt mu300SMSSendState
++	if json.Unmarshal(raw, &receipt) != nil || !receipt.Sent || receipt.Fingerprint == "" {
++		t.Fatal("confirmed receipt not durable")
++	}
++	if strings.Contains(string(raw), "outgoing fixture") || strings.Contains(string(raw), "15550000001") {
++		t.Fatal("submission fence stored message or number")
++	}
++	restarted := smsFixture(t)
++	restarted.mu300SMS.state = a.mu300SMS.state
++	restarted.mu300SMS.runSend = a.mu300SMS.runSend
++	if n, err := restarted.sendSMSMessage("15550000001", "outgoing fixture"); err != nil || n != 1 || submits != 1 {
++		t.Fatal("restart resubmitted confirmed SMS", n, err, submits)
++	}
++	after, err := os.ReadFile(path)
++	if err != nil || string(after) != string(before) {
++		t.Fatal("native inbox mutated")
++	}
++	entries, err := os.ReadDir(a.mu300SMS.pool)
++	if err != nil || len(entries) != 1 {
++		t.Fatal("invented native sent history", err)
++	}
++}
++
++func TestMU300SMSUnavailableFenceBlocksBeforeSubmission(t *testing.T) {
++	a := smsFixture(t)
++	// Use a symlink rather than chmod so failure remains deterministic as root.
++	if err := os.Symlink(t.TempDir(), a.mu300SMS.state); err != nil {
++		t.Fatal(err)
++	}
++	submits := 0
++	a.mu300SMS.runSend = func(context.Context, string) (string, error) { submits++; return "sent (reference 12)", nil }
++	if _, err := a.sendSMSMessage("15550000001", "fixture"); err == nil || submits != 0 {
++		t.Fatal("SMS submitted without durable pre-submit fence", err, submits)
++	}
++}
++
++func TestMU300AcceptedSMSReceiptWriteFailureKeepsUncertainFence(t *testing.T) {
++	a := smsFixture(t)
++	state := a.mu300SMS.state
++	held := state + ".held"
++	submits := 0
++	a.mu300SMS.runSend = func(context.Context, string) (string, error) {
++		submits++
++		// Fail the post-submit persistence only, retaining the first durable fence.
++		if err := os.Rename(state, held); err != nil {
++			t.Fatal(err)
++		}
++		if err := os.WriteFile(state, []byte("fixture storage obstruction"), 0600); err != nil {
++			t.Fatal(err)
++		}
++		return "sent (reference 13)", nil
++	}
++	if n, err := a.sendSMSMessage("15550000001", "fixture"); err == nil || n != 0 || !strings.Contains(err.Error(), "accepted by modem") || !strings.Contains(err.Error(), "do not resend") {
++		t.Fatal("lost receipt mislabeled as confirmed or safe to retry", n, err)
++	}
++	if err := os.Remove(state); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.Rename(held, state); err != nil {
++		t.Fatal(err)
++	}
++	raw, err := os.ReadFile(filepath.Join(state, "send.json"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	var pending mu300SMSSendState
++	if json.Unmarshal(raw, &pending) != nil || pending.Sent || pending.Fingerprint == "" {
++		t.Fatal("pending fence lost")
++	}
++	for _, restart := range []bool{false, true} {
++		current := a
++		if restart {
++			current = smsFixture(t)
++			current.mu300SMS.state = state
++			current.mu300SMS.runSend = func(context.Context, string) (string, error) { submits++; return "sent (reference 14)", nil }
++		}
++		for _, text := range []string{"fixture", "another fixture"} {
++			if _, err := current.sendSMSMessage("15550000001", text); err == nil || !strings.Contains(err.Error(), "outcome unknown") {
++				t.Fatal("unconfirmed outcome bypassed fence", restart, err)
++			}
++		}
++	}
++	if submits != 1 {
++		t.Fatal("receipt storage failure triggered resubmission", submits)
 +	}
 +}
