@@ -1,0 +1,25 @@
+#!/bin/sh /etc/rc.common
+
+START=95
+
+start() {
+	local node=/sys/class/power_supply/bq2560x_charger/device/u30air_policy
+	local tries=0
+
+	[ -f /etc/airsim-power.conf ] || return 0
+	. /etc/airsim-power.conf
+	while [ ! -e "$node" ] && [ "$tries" -lt 15 ]; do
+		sleep 1
+		tries=$((tries + 1))
+	done
+	[ -e "$node" ] || return 0
+	echo "${AUTO:-1} ${STOP_C:-45} ${RESUME_C:-42} ${RETRY_S:-30}" > "$node"
+}
+
+boot() {
+	start
+}
+
+reload_service() {
+	start
+}

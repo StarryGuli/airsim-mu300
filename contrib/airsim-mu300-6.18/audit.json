@@ -1,0 +1,18 @@
+{
+  "image_sha256": "9a3cfe932aa53a45928de015ab40b3ad93f08c452bb928c39151969b641895e0",
+  "stock_sha256": "5bb2724a1a872740eefb451000d2989cc53dee8f4633771066a98b99a5f0aeeb",
+  "config_sha256": "10d31850767b06e6fb7d5f115ad780efecfe7ef45eeebceff750d383e4a6a906",
+  "proc_version_sha256": "2574a127c73d97af651d4b7af6b0b01254ff1d359ad2cbdd417ca568b2101be5",
+  "tar_sha256": "3f5e755205af328e68ea7b8b55192be0868177487aeeebb2cc617da46780909b",
+  "modules_sha256": "1b041a4eb3b641932fea25091003c8d69a1f85a7e0faa7f0c60d3e82af8acb9b",
+  "module_count": 25,
+  "unique_imports": 500,
+  "imports_checked": 1065,
+  "modversions": false,
+  "providers": {
+    "sipc-core.ko": "0d1f4d4b5662de62b599821dfeabcb294efdbbe240dd710751f22aa5bbaecc93",
+    "snd-pcm.ko": "22d9ea3baeedf5f2fcb6463684e94c8e2778d08fcc553e2fbe4eeae5614aa6c3",
+    "snd-timer.ko": "65e8d025f54af7e5abb2c5df64822253f285a02f28def08d3d1cdd553aa46cf6"
+  },
+  "hardware_verified": false
+}
