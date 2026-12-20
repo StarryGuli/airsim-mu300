@@ -117,7 +117,7 @@ async function powerHarness(state='off',running=false){
  h.replies.status={running,service_alive:running,calls:{available:true,calls:[]},audio:{active:false}};
  h.states.power_3a={ok:true,supported:true,state,fixed_online:true,contract_uv:5000000,contract_ua:3000000,battery_ua:873000,temp_decic:253};
  const root=page.render(await page.load(),true,h.load('view.airsim.power'));await tick();
- const toggle=h.walk(root).find(n=>n.attrs['aria-label']==='3A 充电与 PD 协商');
+ const toggle=h.walk(root).find(n=>n.attrs['aria-label']==='自动 3A 快充（当前连接）');
  const change=async value=>{toggle.checked=value;await toggle.attrs.change();};
  const poll=async()=>{for(const f of h.polls)await f();};
  const writes=()=>h.requests.filter(r=>r.method==='device_write').map(r=>JSON.parse(r.args[0]));
@@ -149,7 +149,7 @@ test('3A homepage distinguishes actual battery current from port limits; require
  assert.match(h.root.textContent,/正在协商/);assert.equal(h.toggle.checked,true);
  h.states.power_3a={...h.states.power_3a,state:'active'};await h.poll();assert.match(h.root.textContent,/已生效/);
  h.states.power_3a={...h.states.power_3a,state:'off'};await h.poll();assert.equal(h.toggle.checked,false);
- assert.match(h.root.textContent,/驱动已退出/);assert.equal(h.writes().length,1);
+ assert.match(h.root.textContent,/已暂停 3A 快充/);assert.equal(h.writes().length,1);
 });
 test('3A can start while AirSIM is running and idle without sending a stop',async()=>{
  const h=await powerHarness('off',true);
@@ -181,5 +181,5 @@ test('3A blocks calls, media, unknown and unsupported starts but always allows w
 test('3A writes are never retried or shown as active on missing acknowledgement',async()=>{
  const h=await powerHarness();h.confirm(true);h.replies.device_write={ok:true,pending:true};
  await h.change(true);await h.poll();assert.equal(h.toggle.checked,false);
- assert.equal(h.writes().length,1);assert.match(h.root.textContent,/不会自动重试/);
+ assert.equal(h.writes().length,1);assert.match(h.root.textContent,/已重新读取状态/);
 });

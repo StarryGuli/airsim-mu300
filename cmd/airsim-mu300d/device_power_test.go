@@ -20,7 +20,10 @@ func powerAdmin(t *testing.T) *deviceAdmin {
 	return a
 }
 func TestPowerGuard(t *testing.T) {
-	if !deviceReadActions["power_3a"] || deviceReadActions["power_3a_set"] || !deviceWriteActions["power_3a_set"] || deviceWriteActions["power_3a"] {
+	if !deviceReadActions["power_3a"] || deviceReadActions["power_3a_set"] ||
+		!deviceReadActions["power_policy"] || deviceReadActions["power_policy_set"] ||
+		!deviceWriteActions["power_3a_set"] || deviceWriteActions["power_3a"] ||
+		!deviceWriteActions["power_policy_set"] || deviceWriteActions["power_policy"] {
 		t.Fatal("incorrect ACL")
 	}
 	for path, value := range map[string]string{
@@ -38,19 +41,50 @@ func TestPowerGuard(t *testing.T) {
 		}
 	}
 }
+
+func TestPowerPolicy(t *testing.T) {
+	a := powerAdmin(t)
+	putAdmin(t, a, powerPolicyNode, "1 45 42 30\n")
+	r, err := a.dispatch(deviceRequest{Action: "power_policy"})
+	if err != nil || r["supported"] != true || r["auto"] != 1 || r["stop_c"] != 45 ||
+		r["resume_c"] != 42 || r["retry_s"] != 30 {
+		t.Fatal(r, err)
+	}
+	auto := 0
+	request := deviceRequest{Action: "power_policy_set", Confirm: true, Auto: &auto,
+		StopC: 46, ResumeC: 40, RetryS: 60}
+	r, err = a.dispatch(request)
+	if err != nil || r["auto"] != 0 || r["stop_c"] != 46 ||
+		a.text(powerPolicyNode) != "0 46 40 60" ||
+		a.text(powerPolicyConf) != "AUTO=0\nSTOP_C=46\nRESUME_C=40\nRETRY_S=60" {
+		t.Fatal(r, err, a.text(powerPolicyNode), a.text(powerPolicyConf))
+	}
+	before := a.text(powerPolicyNode)
+	request.ResumeC = 46
+	if _, err := a.dispatch(request); err == nil || a.text(powerPolicyNode) != before {
+		t.Fatal("accepted resume temperature >= stop temperature")
+	}
+}
 func TestPowerReadAndRefusal(t *testing.T) {
 	a := powerAdmin(t)
 	putAdmin(t, a, powerPD+"online", "1")
 	putAdmin(t, a, powerPD+"usb_type", "C [PD] PD_PPS")
+	putAdmin(t, a, powerPD+"voltage_now", "5000000")
 	putAdmin(t, a, powerPD+"current_now", "3000000")
 	putAdmin(t, a, powerFG+"current_now", "-712000")
+	putAdmin(t, a, powerFG+"voltage_now", "4075000")
 	putAdmin(t, a, powerFG+"temp", "invalid")
 	for _, state := range []string{"negotiating", "active", "rollback_pending", "off"} {
 		putAdmin(t, a, powerNode, state+"\n")
 		r, err := a.dispatch(deviceRequest{Action: "power_3a"})
-		if err != nil || r["supported"] != true || r["state"] != state || r["battery_ua"] != int64(-712000) || r["contract_ua"] != int64(3000000) || r["fixed_online"] != true || r["temp_decic"] != nil {
+		if err != nil || r["supported"] != true || r["state"] != state || r["battery_ua"] != int64(-712000) || r["battery_uv"] != int64(4075000) || r["contract_ua"] != int64(3000000) || r["fixed_online"] != true || r["temp_decic"] != nil {
 			t.Fatal(r, err)
 		}
+	}
+	putAdmin(t, a, powerPD+"usb_type", "C PD [PD_PPS]")
+	putAdmin(t, a, powerPD+"voltage_now", "5000000")
+	if r, err := a.dispatch(deviceRequest{Action: "power_3a"}); err != nil || r["fixed_online"] != true {
+		t.Fatal("advertised PPS hid a live fixed 5 V / 3 A contract", r)
 	}
 	writeKernelFixture(t, a.root, "/proc/config.gz", gzipFixture(t, "CONFIG_OTHER=y\n"))
 	for _, r := range []deviceRequest{

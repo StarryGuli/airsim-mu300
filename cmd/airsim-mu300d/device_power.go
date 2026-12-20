@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -11,9 +12,11 @@ import (
 )
 
 const (
-	powerNode = "/sys/class/power_supply/bq2560x_charger/device/u30air_3a"
-	powerPD   = "/sys/class/power_supply/sprd-tcpm-source-psy-sc27xx-pd/"
-	powerFG   = "/sys/class/power_supply/sc27xx-fgu/"
+	powerNode       = "/sys/class/power_supply/bq2560x_charger/device/u30air_3a"
+	powerPolicyNode = "/sys/class/power_supply/bq2560x_charger/device/u30air_policy"
+	powerPolicyConf = "/etc/airsim-power.conf"
+	powerPD         = "/sys/class/power_supply/sprd-tcpm-source-psy-sc27xx-pd/"
+	powerFG         = "/sys/class/power_supply/sc27xx-fgu/"
 )
 
 func (a *deviceAdmin) powerState() string {
@@ -61,14 +64,96 @@ func (a *deviceAdmin) powerStatus() map[string]any {
 	}
 	for name, file := range map[string]string{
 		"battery_ua": powerFG + "current_now", "temp_decic": powerFG + "temp",
+		"battery_uv":  powerFG + "voltage_now",
 		"contract_uv": powerPD + "voltage_now", "contract_ua": powerPD + "current_now",
 	} {
 		if n, err := strconv.ParseInt(a.text(file), 10, 32); err == nil {
 			result[name] = n
 		}
 	}
-	result["fixed_online"] = a.text(powerPD+"online") == "1" && strings.Contains(a.text(powerPD+"usb_type"), "[PD]")
+	usbType := a.text(powerPD + "usb_type")
+	result["fixed_online"] = a.text(powerPD+"online") == "1" &&
+		(strings.Contains(usbType, "[PD]") || strings.Contains(usbType, "[PD_PPS]")) &&
+		result["contract_uv"] == int64(5000000) && result["contract_ua"] == int64(3000000)
 	return result
+}
+
+func parsePowerPolicy(text string) ([4]int, bool) {
+	var values [4]int
+	fields := strings.Fields(text)
+	if len(fields) != len(values) {
+		return values, false
+	}
+	for i, field := range fields {
+		n, err := strconv.Atoi(field)
+		if err != nil {
+			return values, false
+		}
+		values[i] = n
+	}
+	if values[0] < 0 || values[0] > 1 || values[1] < 40 || values[1] > 50 ||
+		values[2] < 30 || values[2] >= values[1] || values[3] < 10 || values[3] > 600 {
+		return values, false
+	}
+	return values, true
+}
+
+func (a *deviceAdmin) powerPolicy() map[string]any {
+	result := map[string]any{"supported": false}
+	if reason := a.powerSupport(); reason != "" {
+		result["reason"] = reason
+		return result
+	}
+	values, ok := parsePowerPolicy(a.text(powerPolicyNode))
+	if !ok {
+		result["reason"] = "当前充电驱动不支持可调参数，请先更新驱动。"
+		return result
+	}
+	result["supported"] = true
+	result["auto"] = values[0]
+	result["stop_c"] = values[1]
+	result["resume_c"] = values[2]
+	result["retry_s"] = values[3]
+	return result
+}
+
+func (a *deviceAdmin) writePolicyNode(auto, stop, resume, retry int) error {
+	value := fmt.Sprintf("%d %d %d %d\n", auto, stop, resume, retry)
+	f, err := os.OpenFile(a.path(powerPolicyNode), os.O_WRONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return errors.New("无法打开充电参数节点")
+	}
+	n, err := f.WriteString(value)
+	closeErr := f.Close()
+	if err != nil || closeErr != nil || n != len(value) {
+		return errors.New("充电参数未确认，请刷新后重试")
+	}
+	return nil
+}
+
+func (a *deviceAdmin) setPowerPolicy(r deviceRequest) (map[string]any, error) {
+	if !r.Confirm || r.Auto == nil || (*r.Auto != 0 && *r.Auto != 1) ||
+		r.StopC < 40 || r.StopC > 50 || r.ResumeC < 30 || r.ResumeC >= r.StopC ||
+		r.RetryS < 10 || r.RetryS > 600 {
+		return nil, errors.New("充电参数超出允许范围")
+	}
+	if reason := a.powerSupport(); reason != "" {
+		return nil, errors.New(reason)
+	}
+	old, ok := parsePowerPolicy(a.text(powerPolicyNode))
+	if !ok {
+		return nil, errors.New("当前充电驱动不支持可调参数，请先更新驱动")
+	}
+	if err := a.writePolicyNode(*r.Auto, r.StopC, r.ResumeC, r.RetryS); err != nil {
+		return nil, err
+	}
+	conf := fmt.Sprintf("AUTO=%d\nSTOP_C=%d\nRESUME_C=%d\nRETRY_S=%d\n",
+		*r.Auto, r.StopC, r.ResumeC, r.RetryS)
+	if err := a.write(powerPolicyConf, []byte(conf)); err != nil {
+		_ = a.writePolicyNode(old[0], old[1], old[2], old[3])
+		return nil, errors.New("参数已撤销：无法保存开机配置")
+	}
+	return a.powerPolicy(), nil
 }
 
 func (a *deviceAdmin) setPower(r deviceRequest) (map[string]any, error) {

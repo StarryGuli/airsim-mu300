@@ -9,6 +9,30 @@
 #define U30_BOOT_FCC (2040 / BQ2560X_REG02_ICHG_LSB)
 #define U30_FCC (3000 / BQ2560X_REG02_ICHG_LSB)
 
+static unsigned int u30_stop_c(struct bq2560x_charger_info *info)
+{
+	unsigned int v = READ_ONCE(info->u30_stop_c);
+	return v >= 40 && v <= 50 ? v : 45;
+}
+
+static unsigned int u30_resume_c(struct bq2560x_charger_info *info)
+{
+	unsigned int stop = u30_stop_c(info);
+	unsigned int v = READ_ONCE(info->u30_resume_c);
+	return v >= 30 && v < stop ? v : (stop > 43 ? 42 : stop - 1);
+}
+
+static unsigned int u30_retry_s(struct bq2560x_charger_info *info)
+{
+	unsigned int v = READ_ONCE(info->u30_retry_s);
+	return v >= 10 && v <= 600 ? v : 30;
+}
+
+static bool u30_auto_on(struct bq2560x_charger_info *info)
+{
+	return !READ_ONCE(info->u30_policy_set) || READ_ONCE(info->u30_auto_mode);
+}
+
 static bool u30_fixed(u32 pdo, int ma)
 {
 	return sprd_pdo_type(pdo) == SPRD_PDO_TYPE_FIXED &&
@@ -38,11 +62,26 @@ static bool u30_battery_ok(struct bq2560x_charger_info *info)
 		!power_supply_get_property(fg, POWER_SUPPLY_PROP_HEALTH, &v) &&
 		v.intval == POWER_SUPPLY_HEALTH_GOOD &&
 		!power_supply_get_property(fg, POWER_SUPPLY_PROP_TEMP, &v) &&
-		v.intval >= 150 && v.intval < 400 &&
+		v.intval >= 150 && v.intval < u30_stop_c(info) * 10 &&
 		!power_supply_get_property(fg, POWER_SUPPLY_PROP_VOLTAGE_NOW, &v) &&
-		v.intval >= 3300000 && v.intval < 4250000 &&
+		v.intval >= 3300000 && v.intval < 4400000 &&
 		!power_supply_get_property(fg, POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE, &v) &&
-		v.intval >= 4750000 && v.intval <= 5250000;
+		v.intval >= 4300000 && v.intval <= 5250000;
+	power_supply_put(fg);
+	return ok;
+}
+
+static bool u30_cooled_enough(struct bq2560x_charger_info *info)
+{
+	struct power_supply *fg;
+	union power_supply_propval v = { 0 };
+	bool ok;
+
+	fg = power_supply_get_by_name(BQ2560X_BATTERY_NAME);
+	if (!fg)
+		return false;
+	ok = !power_supply_get_property(fg, POWER_SUPPLY_PROP_TEMP, &v) &&
+		v.intval <= u30_resume_c(info) * 10;
 	power_supply_put(fg);
 	return ok;
 }
@@ -107,6 +146,19 @@ static int u30_charge(struct bq2560x_charger_info *info, bool check_only)
 		return -EPERM;
 	if (check_only)
 		return input == U30_BOOT_IIN ? 0 : -EPERM;
+	if (!strcmp(info->name, "upm6910h") && !info->u30_vindpm_changed) {
+		u8 vd;
+
+		if (bq2560x_read(info, BQ2560X_REG_06, &vd))
+			return -EIO;
+		if ((vd & BQ2560X_REG06_VINDPM_MASK) > 5) {
+			if (bq2560x_charger_set_vindpm(info, 4400))
+				return -EIO;
+			info->u30_vindpm_restore =
+				vd & BQ2560X_REG06_VINDPM_MASK;
+			info->u30_vindpm_changed = true;
+		}
+	}
 	/* Clamp a factory 3.2 A ceiling. Never put 3.2 A back on a 3 A port. */
 	if (atomic_read(&info->u30_lost))
 		return -ENOLINK;
@@ -157,7 +209,9 @@ static int u30_step(struct bq2560x_charger_info *info)
 
 	mutex_lock(&p->lock);
 	if (!u30_sink(p) || atomic_read(&info->u30_lost) ||
-	    (!strcmp(info->name, "upm6910h") && p->usb_type != POWER_SUPPLY_USB_TYPE_PD))
+	    (!strcmp(info->name, "upm6910h") &&
+	     p->usb_type != POWER_SUPPLY_USB_TYPE_PD &&
+	     p->usb_type != POWER_SUPPLY_USB_TYPE_PD_PPS))
 		goto unlock;
 	if (!info->u30_active && info->u30_pd &&
 	    !time_before(jiffies, info->u30_deadline))
@@ -221,6 +275,18 @@ static int u30_stop_locked(struct bq2560x_charger_info *info)
 		else
 			info->u30_input_restore = 0;
 	}
+	if (info->u30_vindpm_changed) {
+		u8 vd;
+
+		if (bq2560x_read(info, BQ2560X_REG_06, &vd) ||
+		    ((vd & BQ2560X_REG06_VINDPM_MASK) == 5 &&
+		     bq2560x_update_bits(info, BQ2560X_REG_06,
+					 BQ2560X_REG06_VINDPM_MASK,
+					 info->u30_vindpm_restore)))
+			ret = -EIO;
+		else
+			info->u30_vindpm_changed = false;
+	}
 	if (ret || !info->u30_pd)
 		return ret;
 	/* TCPM restores its own default PDOs on detach. Never restore an
@@ -249,6 +315,10 @@ static int u30_stop_locked(struct bq2560x_charger_info *info)
 static void u30_yield(struct bq2560x_charger_info *info)
 {
 	if (info->u30_active || info->u30_pd) {
+		dev_info(info->dev,
+			 "u30 yield: active=%d pd=%d fcc_voted=%d input_voted=%d\n",
+			 info->u30_active, info->u30_pd,
+			 info->u30_fcc_voted, info->u30_input_voted);
 		info->u30_restore_failed = true;
 		mod_delayed_work(system_wq, &info->u30_work, 0);
 	}
@@ -274,11 +344,79 @@ static void u30_monitor(struct work_struct *work)
 		mutex_unlock(&info->power_lock);
 		return;
 	}
-	if ((info->u30_active || info->u30_pd) && !info->u30_restore_failed &&
-	    u30_step(info))
-		info->u30_restore_failed = true;
-	if (info->u30_restore_failed)
+	if (!info->u30_auto_tried)
+		dev_info(info->dev,
+			 "u30 auto check: limit=%u lost=%d recovering=%d failures=%u\n",
+			 READ_ONCE(info->limit), atomic_read(&info->u30_lost),
+			 info->u30_auto_recovering, info->u30_auto_failures);
+	if (u30_auto_on(info) &&
+	    !info->u30_active && !info->u30_pd && !info->u30_restore &&
+	    !info->u30_input_restore && !info->u30_restore_failed &&
+	    !info->u30_auto_tried) {
+		int ret = -ENOLINK;
+
+		/* u30_step validates the live PD contract before any write. */
+		if (READ_ONCE(info->limit) &&
+		    (!info->u30_auto_recovering || u30_cooled_enough(info))) {
+			atomic_set(&info->u30_lost, 0);
+			ret = u30_step(info);
+			if (ret == -ENOLINK)
+				atomic_set(&info->u30_lost, 1);
+		}
+		if (ret && (ret == -ENOLINK || ret == -ENODEV || ret == -EPERM) &&
+		    info->u30_auto_failures < 60) {
+			info->u30_auto_failures++;
+			schedule_delayed_work(&info->u30_work,
+				msecs_to_jiffies(info->u30_auto_recovering ?
+						 u30_retry_s(info) * 1000 : 1000));
+		} else {
+			info->u30_auto_tried = true;
+			if (ret)
+				info->u30_restore_failed = !!u30_stop_locked(info);
+			if (!ret) {
+				info->u30_auto_recovering = false;
+				schedule_delayed_work(&info->u30_work, msecs_to_jiffies(250));
+			} else if (info->u30_restore_failed) {
+				schedule_delayed_work(&info->u30_work, msecs_to_jiffies(250));
+			}
+		}
+	}
+	if ((info->u30_active || info->u30_pd) && !info->u30_restore_failed) {
+		if (!u30_battery_ok(info)) {
+			dev_info(info->dev,
+				 "u30 protection: battery/input guard failed\n");
+			info->u30_restore_failed = true;
+			info->u30_auto_rearm = true;
+		} else {
+			int ret = u30_step(info);
+
+			if (ret) {
+				dev_info(info->dev,
+					 "u30 protection: live check ret=%d lost=%d fcc_voted=%d input_voted=%d\n",
+					 ret, atomic_read(&info->u30_lost),
+					 info->u30_fcc_voted, info->u30_input_voted);
+				info->u30_restore_failed = true;
+				if (ret == -ENOLINK || atomic_read(&info->u30_lost) ||
+				    (ret == -EPERM && !info->u30_fcc_voted &&
+				     !info->u30_input_voted))
+					info->u30_auto_rearm = true;
+			}
+		}
+	}
+	if (info->u30_restore_failed) {
+		bool rearm = info->u30_auto_rearm;
+
 		info->u30_restore_failed = !!u30_stop_locked(info);
+		if (rearm && !info->u30_restore_failed && u30_auto_on(info)) {
+			info->u30_auto_rearm = false;
+			info->u30_auto_tried = false;
+			info->u30_auto_recovering = true;
+			info->u30_auto_failures = 0;
+			dev_info(info->dev, "u30 automatic recovery scheduled\n");
+			schedule_delayed_work(&info->u30_work,
+					      msecs_to_jiffies(u30_retry_s(info) * 1000));
+		}
+	}
 	if (info->u30_active || info->u30_pd || info->u30_restore ||
 	    info->u30_input_restore)
 		schedule_delayed_work(&info->u30_work, msecs_to_jiffies(250));
@@ -307,12 +445,18 @@ static ssize_t u30_store(struct device *dev, struct device_attribute *attr,
 	if (sysfs_streq(buf, "0")) {
 		ret = u30_stop_locked(info);
 		info->u30_restore_failed = !!ret;
+		info->u30_auto_tried = true;
+		info->u30_auto_recovering = false;
+		info->u30_auto_rearm = false;
 	} else if (!sysfs_streq(buf, "1")) {
 		ret = -EINVAL;
 	} else if (info->u30_active || info->u30_pd || info->u30_restore ||
 		   info->u30_input_restore) {
 		ret = -EBUSY;
 	} else {
+		info->u30_auto_recovering = false;
+		info->u30_auto_rearm = false;
+		info->u30_auto_tried = true;
 		atomic_set(&info->u30_lost, 0);
 		ret = u30_step(info);
 		if (ret)
@@ -324,3 +468,53 @@ static ssize_t u30_store(struct device *dev, struct device_attribute *attr,
 	return ret ? ret : (ssize_t)count;
 }
 static DEVICE_ATTR(u30air_3a, 0600, u30_show, u30_store);
+
+static ssize_t u30_policy_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct bq2560x_charger_info *info = dev_get_drvdata(dev);
+
+	return scnprintf(buf, PAGE_SIZE, "%u %u %u %u\n",
+			 u30_auto_on(info) ? 1 : 0, u30_stop_c(info),
+			 u30_resume_c(info), u30_retry_s(info));
+}
+
+static ssize_t u30_policy_store(struct device *dev,
+				struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	struct bq2560x_charger_info *info = dev_get_drvdata(dev);
+	unsigned int auto_mode, stop, resume, retry;
+	char tail;
+	int ret = 0;
+
+	if (sscanf(buf, "%u %u %u %u %c", &auto_mode, &stop, &resume,
+		   &retry, &tail) != 4 || auto_mode > 1 ||
+	    stop < 40 || stop > 50 || resume < 30 || resume >= stop ||
+	    retry < 10 || retry > 600)
+		return -EINVAL;
+
+	mutex_lock(&info->power_lock);
+	WRITE_ONCE(info->u30_policy_set, true);
+	WRITE_ONCE(info->u30_auto_mode, auto_mode);
+	WRITE_ONCE(info->u30_stop_c, stop);
+	WRITE_ONCE(info->u30_resume_c, resume);
+	WRITE_ONCE(info->u30_retry_s, retry);
+	if (!auto_mode) {
+		ret = u30_stop_locked(info);
+		info->u30_restore_failed = !!ret;
+		info->u30_auto_tried = true;
+		info->u30_auto_recovering = false;
+		info->u30_auto_rearm = false;
+	} else if (!info->u30_active && !info->u30_pd) {
+		info->u30_auto_tried = false;
+		info->u30_auto_recovering = false;
+		info->u30_auto_rearm = false;
+		info->u30_auto_failures = 0;
+		schedule_delayed_work(&info->u30_work, 0);
+	}
+	mutex_unlock(&info->power_lock);
+	return ret ? ret : (ssize_t)count;
+}
+
+static DEVICE_ATTR(u30air_policy, 0600, u30_policy_show, u30_policy_store);
