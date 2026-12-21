@@ -112,12 +112,13 @@ test('volume read failure never defaults over settings; uncertain save requires 
  assert.equal(h.requests.filter(r=>r.method==='device_write').length,1);
 });
 
-async function powerHarness(state='off',running=false){
+async function powerHarness(state='off',running=false,extra={}){
  const h=harness(),page=h.load('view.airsim.overview_panel');
  h.replies.status={running,service_alive:running,calls:{available:true,calls:[]},audio:{active:false}};
  h.states.power_3a={ok:true,supported:true,state,fixed_online:true,contract_uv:5000000,contract_ua:3000000,battery_ua:873000,temp_decic:253};
+ Object.assign(h.states,extra);
  const root=page.render(await page.load(),true,h.load('view.airsim.power'));await tick();
- const toggle=h.walk(root).find(n=>n.attrs['aria-label']==='3A 充电与 PD 协商');
+ const toggle=h.walk(root).find(n=>n.attrs['aria-label']==='3A 快充（当前连接）');
  const change=async value=>{toggle.checked=value;await toggle.attrs.change();};
  const poll=async()=>{for(const f of h.polls)await f();};
  const writes=()=>h.requests.filter(r=>r.method==='device_write').map(r=>JSON.parse(r.args[0]));
@@ -149,7 +150,7 @@ test('3A homepage distinguishes actual battery current from port limits; require
  assert.match(h.root.textContent,/正在协商/);assert.equal(h.toggle.checked,true);
  h.states.power_3a={...h.states.power_3a,state:'active'};await h.poll();assert.match(h.root.textContent,/已生效/);
  h.states.power_3a={...h.states.power_3a,state:'off'};await h.poll();assert.equal(h.toggle.checked,false);
- assert.match(h.root.textContent,/驱动已退出/);assert.equal(h.writes().length,1);
+ assert.match(h.root.textContent,/已暂停 3A 快充/);assert.equal(h.writes().length,1);
 });
 test('3A can start while AirSIM is running and idle without sending a stop',async()=>{
  const h=await powerHarness('off',true);
@@ -181,5 +182,40 @@ test('3A blocks calls, media, unknown and unsupported starts but always allows w
 test('3A writes are never retried or shown as active on missing acknowledgement',async()=>{
  const h=await powerHarness();h.confirm(true);h.replies.device_write={ok:true,pending:true};
  await h.change(true);await h.poll();assert.equal(h.toggle.checked,false);
- assert.equal(h.writes().length,1);assert.match(h.root.textContent,/不会自动重试/);
+ assert.equal(h.writes().length,1);assert.match(h.root.textContent,/已重新读取状态/);
+});
+
+test('policy settings require a compatible driver, valid hysteresis, confirmation and readback',async()=>{
+ const legacy=await powerHarness();
+ const save=h=>h.walk(h.root).find(n=>n.tag==='button'&&n.textContent==='保存充电参数');
+ assert.equal(save(legacy).disabled,true);
+ assert.doesNotMatch(legacy.root.textContent,/自动策略已启用/);
+ const policy={ok:true,supported:true,auto:0,stop_c:45,resume_c:42,retry_s:30};
+ const h=await powerHarness('off',true,{power_policy:policy});
+ const nodes=h.walk(h.root),auto=nodes.find(n=>n.attrs['aria-label']==='自动快充（重启后保留）');
+ const resume=nodes.find(n=>n.min==='30');
+ assert.equal(auto.disabled,false);
+ auto.checked=true;resume.value='45';await save(h).attrs.click();
+ assert.deepEqual(h.writes(),[]);
+ resume.value='41';await h.poll();assert.equal(resume.value,'41');
+ await save(h).attrs.click();assert.deepEqual(h.writes(),[]);
+ h.confirm(true);h.replies.device_write=policy;
+ await save(h).attrs.click();assert.match(h.root.textContent,/未确认保存结果/);
+ assert.deepEqual(h.writes(),[{action:'power_policy_set',auto:1,stop_c:45,resume_c:41,retry_s:30,confirm:true}]);
+ h.replies.device_write={...policy,auto:1,resume_c:41};await save(h).attrs.click();
+ assert.match(h.root.textContent,/参数已保存/);
+ h.states.power_3a={...h.states.power_3a,battery_uv:4000000,battery_ua:-750000,auto_state:'paused'};
+ await h.poll();assert.match(h.root.textContent,/-3\.00 W/);assert.match(h.root.textContent,/本次连接已手动关闭/);
+});
+
+test('LED adjustments use the U30 tool and require matching readback',async()=>{
+ const led={ok:true,device:'u30air',timeout:60,network:true,wifi:true,battery:true,battery_brightness:70,boot:true,thermal:'siren'};
+ const h=await powerHarness('off',true,{u30_led:led});
+ const lamp=h.walk(h.root).find(n=>n.attrs['aria-label']==='网络灯');
+ assert.equal(lamp.checked,true);
+ h.replies.device_write=led;lamp.checked=false;await lamp.attrs.change();
+ assert.match(h.root.textContent,/回读不一致/);assert.equal(lamp.checked,true);
+ h.replies.device_write={...led,network:false};lamp.checked=false;await lamp.attrs.change();
+ assert.equal(lamp.checked,false);assert.equal(h.writes().length,2);
+ assert.deepEqual(h.writes()[1],{action:'u30_led_set',confirm:true,key:'network',value:'0'});
 });

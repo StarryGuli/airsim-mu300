@@ -4,6 +4,8 @@
 
 > **LuCI 首页 → 充电与供电** 支持 AirSIM 运行时在通话、音频和短信任务空闲的情况下申请 3A。默认关闭，仅适用于已装[匹配充电驱动](contrib/airsim-mu300-5.4-power/README.md)的 U30 Air 5.4 设备。插件本身不刷写启动镜像。实际升流和温升尚待验证。
 
+> **develop 新增，尚未随 R31 发布**　[PR #10](https://github.com/kai-wu-cortex/airsim-mu300/pull/10) 增加 U30 Air 首页电池电压、功率和指示灯设置。新版 5.4 UPM6910H 驱动可选择自动快充，默认关闭。开启后默认 45°C 暂停、降至 42°C 后复查。支持声明 PPS 能力的电源提供固定 5 V / 3 A 合同，拒绝活动 PPS。见[部署与回退](docs/DEPLOYMENT.md#首页充电与供电)。
+
 - **Tailscale 配对：** 在 LuCI 管理页填写可选 `tailscale0` 接口，两端先连接 Tailscale，再用设备 IP、配对端口和六位码配对。本地配对只保存网关密钥，保留原 Relay 配置；不内嵌 Tailscale、不自动修改防火墙。见 [使用说明](docs/TAILSCALE_PAIRING.md)。
 - **云端缓冲：** 支持 iPhone 新版的自动、稳定优先及手动 240/480/720/960 ms。U30 自动策略保持原来的 200–600 ms；稳定优先为 240–720 ms，手动 720 ms 为 36 帧预缓冲。只影响接收播放，重连保留选择并清空旧音频。见 [协议与测试](docs/CLOUD_AUDIO_BUFFER.md)。
 - **保留既有能力：** R22 早期媒体、严格通话身份、R20 配对修复，以及短信、电量和 DSP 离线回退。8 kHz 音频、系统、内核和 AirSIM 客户端保持原样。PR33 通知字段仅完成核对，尚未接入。

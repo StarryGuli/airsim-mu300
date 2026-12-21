@@ -12,6 +12,7 @@ import (
 func powerAdmin(t *testing.T) *deviceAdmin {
 	t.Helper()
 	a := testAdmin(t)
+	a.data = t.TempDir()
 	putAdmin(t, a, "/etc/mu300-device", "u30air\n")
 	putAdmin(t, a, "/sys/firmware/devicetree/base/charger_policy_service/compatible", "zte,charger-policy-service\x00")
 	putAdmin(t, a, "/proc/sys/kernel/osrelease", verifiedAudioKernel)
@@ -20,7 +21,10 @@ func powerAdmin(t *testing.T) *deviceAdmin {
 	return a
 }
 func TestPowerGuard(t *testing.T) {
-	if !deviceReadActions["power_3a"] || deviceReadActions["power_3a_set"] || !deviceWriteActions["power_3a_set"] || deviceWriteActions["power_3a"] {
+	if !deviceReadActions["power_3a"] || deviceReadActions["power_3a_set"] ||
+		!deviceReadActions["power_policy"] || deviceReadActions["power_policy_set"] ||
+		!deviceWriteActions["power_3a_set"] || deviceWriteActions["power_3a"] ||
+		!deviceWriteActions["power_policy_set"] || deviceWriteActions["power_policy"] {
 		t.Fatal("incorrect ACL")
 	}
 	for path, value := range map[string]string{
@@ -38,19 +42,55 @@ func TestPowerGuard(t *testing.T) {
 		}
 	}
 }
+
+func TestPowerPolicy(t *testing.T) {
+	a := powerAdmin(t)
+	putAdmin(t, a, "/proc/driver/chg_name", "upm6910h")
+	putAdmin(t, a, powerAutoNode, "ready")
+	putAdmin(t, a, powerPolicyNode, "1 45 42 30\n")
+	r, err := a.dispatch(deviceRequest{Action: "power_policy"})
+	if err != nil || r["supported"] != true || r["auto"] != 1 || r["stop_c"] != 45 ||
+		r["resume_c"] != 42 || r["retry_s"] != 30 {
+		t.Fatal(r, err)
+	}
+	auto := 0
+	request := deviceRequest{Action: "power_policy_set", Confirm: true, Auto: &auto,
+		StopC: 44, ResumeC: 40, RetryS: 60}
+	if _, err := a.dispatch(request); err == nil {
+		t.Fatal("unverified config allowed")
+	}
+	r, err = a.savePowerPolicy([4]int{0, 44, 40, 60})
+	if err != nil || r["auto"] != 0 || r["stop_c"] != 44 ||
+		a.text(powerPolicyNode) != "0 44 40 60" ||
+		a.text(powerPolicyConf) != "AUTO=0\nSTOP_C=44\nRESUME_C=40\nRETRY_S=60" {
+		t.Fatal(r, err, a.text(powerPolicyNode), a.text(powerPolicyConf))
+	}
+	before := a.text(powerPolicyNode)
+	request.ResumeC = 46
+	if _, err := a.dispatch(request); err == nil || a.text(powerPolicyNode) != before {
+		t.Fatal("accepted resume temperature >= stop temperature")
+	}
+}
 func TestPowerReadAndRefusal(t *testing.T) {
 	a := powerAdmin(t)
 	putAdmin(t, a, powerPD+"online", "1")
 	putAdmin(t, a, powerPD+"usb_type", "C [PD] PD_PPS")
+	putAdmin(t, a, powerPD+"voltage_now", "5000000")
 	putAdmin(t, a, powerPD+"current_now", "3000000")
 	putAdmin(t, a, powerFG+"current_now", "-712000")
+	putAdmin(t, a, powerFG+"voltage_now", "4075000")
 	putAdmin(t, a, powerFG+"temp", "invalid")
 	for _, state := range []string{"negotiating", "active", "rollback_pending", "off"} {
 		putAdmin(t, a, powerNode, state+"\n")
 		r, err := a.dispatch(deviceRequest{Action: "power_3a"})
-		if err != nil || r["supported"] != true || r["state"] != state || r["battery_ua"] != int64(-712000) || r["contract_ua"] != int64(3000000) || r["fixed_online"] != true || r["temp_decic"] != nil {
+		if err != nil || r["supported"] != true || r["state"] != state || r["battery_ua"] != int64(-712000) || r["battery_uv"] != int64(4075000) || r["contract_ua"] != int64(3000000) || r["fixed_online"] != true || r["temp_decic"] != nil {
 			t.Fatal(r, err)
 		}
+	}
+	putAdmin(t, a, powerPD+"usb_type", "C PD [PD_PPS]")
+	putAdmin(t, a, powerPD+"voltage_now", "5000000")
+	if r, err := a.dispatch(deviceRequest{Action: "power_3a"}); err != nil || r["fixed_online"] != true {
+		t.Fatal("advertised PPS hid a live fixed 5 V / 3 A contract", r)
 	}
 	writeKernelFixture(t, a.root, "/proc/config.gz", gzipFixture(t, "CONFIG_OTHER=y\n"))
 	for _, r := range []deviceRequest{
@@ -128,6 +168,7 @@ func TestPowerWhileServiceRunning(t *testing.T) {
 	defer service.Close()
 	clcc, sms := "OK", `{"none":true}`
 	audio := false
+	processUnknown := false
 	a.run = func(_ context.Context, name string, args []string, _ []byte) ([]byte, error) {
 		switch name {
 		case "mu300-at":
@@ -136,6 +177,9 @@ func TestPowerWhileServiceRunning(t *testing.T) {
 			}
 			return []byte(clcc), nil
 		case "pidof":
+			if processUnknown {
+				return nil, errProcessUnknown
+			}
 			if audio {
 				return []byte("123"), nil
 			}
@@ -163,6 +207,9 @@ func TestPowerWhileServiceRunning(t *testing.T) {
 	audio = true
 	blocked()
 	audio = false
+	processUnknown = true
+	blocked()
+	processUnknown = false
 	sms = `{"running":true}`
 	blocked()
 	sms = `{"done":true}`
@@ -178,6 +225,21 @@ func TestPowerWhileServiceRunning(t *testing.T) {
 	if !strings.HasPrefix(a.text(powerNode), "1\n") {
 		t.Fatal("missing sysfs request")
 	}
+	putAdmin(t, a, powerNode, "off")
+	powerAutoFixture(t, a)
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if a.startPower(cancelled, true) == nil || a.text(powerNode) != "off" {
+		t.Fatal("start after cancellation")
+	}
+	clcc = "+CLCC: 1\nOK"
+	if a.startPower(context.Background(), true) == nil || a.text(powerNode) != "off" {
+		t.Fatal("auto start with active call")
+	}
+	clcc = "OK"
+	if err := a.startPower(context.Background(), true); err != nil || a.text(powerNode) != "auto" {
+		t.Fatal(err)
+	}
 	service.Close()
 	putAdmin(t, a, powerNode, "off")
 	maintenance, err := managementLock(a.data, true)
@@ -189,5 +251,62 @@ func TestPowerWhileServiceRunning(t *testing.T) {
 	putAdmin(t, a, powerNode, "active")
 	if _, err := a.setPower(deviceRequest{Action: "power_3a_set", Mode: "off", Confirm: true}); err != nil || !strings.HasPrefix(a.text(powerNode), "0\n") {
 		t.Fatalf("withdrawal blocked: %v", err)
+	}
+}
+
+func powerAutoFixture(t *testing.T, a *deviceAdmin) {
+	t.Helper()
+	for k, v := range map[string]string{"/proc/driver/chg_name": "upm6910h", powerNode: "off", powerPolicyNode: "1 45 42 30", powerAutoNode: "ready", powerPolicyConf: policyConfig([4]int{1, 45, 42, 30}), powerPD + "usb_type": "C PD [PD_PPS]", powerPD + "online": "1", powerPD + "current_now": "3000000", powerPD + "voltage_now": "5000000", powerFG + "temp": "430"} {
+		putAdmin(t, a, k, v)
+	}
+}
+func TestPowerAutomaticVetoes(t *testing.T) {
+	a := powerAdmin(t)
+	for k, v := range map[string]string{powerAutoNode: "paused", powerPD + "online": "2", powerPD + "current_now": "2000000", powerPolicyNode: "0 45 42 30", powerPolicyConf: "AUTO=1\nSTOP_C=45\nRESUME_C=42\nRETRY_S=30\nother=1\n", powerFG + "temp": "450", powerNode: "rollback_pending", "/etc/mu300-device": "f50", "/proc/driver/chg_name": "sgm41511"} {
+		powerAutoFixture(t, a)
+		putAdmin(t, a, "/etc/mu300-device", "u30air")
+		if !a.autoEligible() {
+			t.Fatal(k, "fixture")
+		}
+		putAdmin(t, a, k, v)
+		if a.autoEligible() {
+			t.Fatal(k, "accepted")
+		}
+	}
+	powerAutoFixture(t, a)
+	putAdmin(t, a, "/etc/mu300-device", "u30air")
+	putAdmin(t, a, powerAutoNode, "cooling")
+	if a.autoEligible() {
+		t.Fatal("premature restart")
+	}
+	putAdmin(t, a, powerFG+"temp", "420")
+	if !a.autoEligible() {
+		t.Fatal("did not resume")
+	}
+	for _, bad := range []string{"1 46 42 30", "1 40 40 30", "1 45 42 0", "1 45 42 601", "1 45 42 30 0"} {
+		if _, ok := parsePowerPolicy(bad); ok {
+			t.Fatal(bad)
+		}
+	}
+}
+func TestRestorePolicyAndPersistenceFailure(t *testing.T) {
+	a := powerAdmin(t)
+	powerAutoFixture(t, a)
+	putAdmin(t, a, powerPolicyNode, "0 45 42 30\n")
+	if !a.restorePowerPolicy() || a.text(powerPolicyNode) != "1 45 42 30" || a.text(powerNode) != "off" {
+		t.Fatal("restore must not start")
+	}
+	putAdmin(t, a, powerPolicyConf, "AUTO=1\nSTOP_C=$(false)\n")
+	if _, ok := a.savedPolicy(); ok {
+		t.Fatal("untrusted configuration")
+	}
+	if err := os.Remove(a.path(powerPolicyConf)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(a.path(powerPolicyConf), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.savePowerPolicy([4]int{0, 43, 39, 20}); err == nil || a.text(powerPolicyNode) != "0 45 42 30" {
+		t.Fatal("failed persistence re-enabled charging", err)
 	}
 }

@@ -8,21 +8,24 @@
  
  #ifdef CONFIG_VENDOR_ZTE_LOG_EXCEPTION
  #include <vendor/comdef/zlog_common_base.h>
-@@ -96,6 +97,13 @@
+@@ -96,6 +97,16 @@
  #define BQ2560X_REG_EN_BATFET_SHIFT		2
  
  struct bq2560x_charger_info {
 +	struct mutex power_lock;
 +	struct delayed_work u30_work;
-+	atomic_t u30_lost;
++	atomic_t u30_lost, u30_paused;
 +	unsigned long u30_deadline;
 +	bool u30_board, u30_pd, u30_active, u30_restore;
 +	bool u30_restore_failed, u30_fcc_voted, u30_input_voted;
-+	u8 u30_input_restore;
++	u8 u30_input_restore, u30_vindpm_restore;
++	bool u30_vindpm_changed, u30_cooling, u30_auto_mode;
++	u8 u30_stop_c, u30_resume_c;
++	u16 u30_retry_s;
  	struct i2c_client *client;
  	struct device *dev;
  	struct usb_phy *usb_phy;
-@@ -753,6 +761,15 @@
+@@ -753,6 +764,15 @@
  		info->cur.unknown_limit = 5000000;
  		info->cur.unknown_cur = 500000;
  	} else {
@@ -38,7 +41,7 @@
  		info->cur.sdp_limit = bat_info.cur.sdp_limit;
  		info->cur.sdp_cur = bat_info.cur.sdp_cur;
  		info->cur.dcp_limit = bat_info.cur.dcp_limit;
-@@ -1529,6 +1546,8 @@
+@@ -1529,6 +1549,8 @@
  }
  
  
@@ -47,13 +50,14 @@
  static int bq2560x_charger_usb_change(struct notifier_block *nb,
  				      unsigned long limit, void *data)
  {
-@@ -1536,7 +1555,12 @@
+@@ -1536,7 +1558,13 @@
  		container_of(nb, struct bq2560x_charger_info, usb_notify);
  
  	bq_info("bq25601: bq25601_charger_usb_change: %d\n", limit);
 -	info->limit = limit;
 +	WRITE_ONCE(info->limit, limit);
 +	if (!limit && READ_ONCE(info->init_finished)) {
++		atomic_set(&info->u30_paused, 0);
 +		atomic_set(&info->u30_lost, 1);
 +		if (READ_ONCE(info->u30_active) || READ_ONCE(info->u30_pd))
 +			mod_delayed_work(system_wq, &info->u30_work, 0);
@@ -61,7 +65,7 @@
  
  #ifdef CONFIG_VENDOR_SQC_CHARGER
  	sqc_notify_daemon_changed(SQC_NOTIFY_USB,
-@@ -2355,6 +2379,12 @@
+@@ -2355,6 +2383,12 @@
  	}
  
  	bq_info("%s into", __func__);
@@ -74,7 +78,7 @@
  	info->otg_enable = true;
  
  	/*
-@@ -2674,7 +2704,13 @@
+@@ -2674,7 +2708,13 @@
  	struct bq2560x_charger_info *info = (struct bq2560x_charger_info *)arg;
  	int ret = 0;
  
@@ -88,7 +92,7 @@
  
  	bq_info("bq2560x %s %d\n", __func__, mA);
  
-@@ -2723,6 +2759,8 @@
+@@ -2723,6 +2763,8 @@
  {
  	struct bq2560x_charger_info *info = (struct bq2560x_charger_info *)arg;
  	int ret = 0;
@@ -97,7 +101,7 @@
  #if defined(ZTE_CHARGER_COMPATIBLE_NO_BATTERY) &&  defined(ZTE_FEATURE_PV_AR)
  	if (!bq2560x_charger_is_bat_present(info))
  		ret = bq2560x_charger_set_limit_current(info, 3200 * 1000);
-@@ -2731,6 +2769,10 @@
+@@ -2731,6 +2773,10 @@
  #else
  	ret = bq2560x_charger_set_limit_current(info, aicr_ma * 1000);
  #endif
@@ -108,15 +112,17 @@
  	bq_info("bq2560x %s %d\n", __func__, aicr_ma);
  
  	return ret;
-@@ -3172,6 +3214,7 @@
+@@ -3172,6 +3218,9 @@
  
  static struct attribute *bq2560x_attributes[] = {
  	&dev_attr_registers.attr,
 +	&dev_attr_u30air_3a.attr,
++	&dev_attr_u30air_policy.attr,
++	&dev_attr_u30air_auto.attr,
  	NULL,
  };
  
-@@ -3335,6 +3378,8 @@
+@@ -3335,6 +3384,8 @@
  	info->init_finished = 0;
  	info->is_charging_enabled = false;
  	mutex_init(&info->lock);
@@ -125,7 +131,7 @@
  
  	pr_err("%s:client addr is %x\n", __func__, info->client->addr);
  	bq2560x_get_chip_vendor_id(info);
-@@ -3593,6 +3638,7 @@
+@@ -3593,6 +3644,7 @@
  	struct bq2560x_charger_info *info = i2c_get_clientdata(client);
  	int ret = 0;
  
@@ -133,7 +139,7 @@
  	dev_info(info->dev, "%s enter!\n", __func__);
  
  	bq2560x_charger_enable_hiz(info, false);
-@@ -3625,6 +3671,7 @@
+@@ -3625,6 +3677,7 @@
  
  	usb_unregister_notifier(info->usb_phy, &info->usb_notify);
  
@@ -141,13 +147,14 @@
  	wakeup_source_unregister(info->bq_wake_lock);
  	return 0;
  }
-@@ -3676,7 +3723,16 @@
+@@ -3676,7 +3729,17 @@
  	if (info->otg_enable)
  		bq2560x_charger_feed_watchdog(info, 1);
  
 +	mutex_lock(&info->power_lock);
 +	if (u30_stop_locked(info)) {
 +		info->u30_restore_failed = true;
++		mod_delayed_work(system_wq, &info->u30_work, 0);
 +		mutex_unlock(&info->power_lock);
 +		return -EIO;
 +	}
@@ -158,3 +165,13 @@
  
  	if (!info->otg_enable)
  		return 0;
+@@ -3698,7 +3761,9 @@
+ 	if (info->otg_enable)
+ 		bq2560x_charger_feed_watchdog(info, 1);
+ 
++	mutex_lock(&info->power_lock);
+ 	info->suspended = false;
++	mutex_unlock(&info->power_lock);
+ 
+ 	/* The OTG is not really disabled, when it was removed in sleep mode */
+ 	if ((!info->otg_enable) && (info->reg)){

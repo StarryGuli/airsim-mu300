@@ -55,6 +55,7 @@ func main() {
 	manage := flag.String("manage", "", "rpcd management command")
 	kernel618 := flag.String("kernel-6-18-67", "", "local SSH only: check or apply the pinned U30 DSP kernel bundle")
 	kernel73 := flag.String("kernel-7-3", "", "local SSH only: check or apply a verified U30 kernel bundle")
+	monitorPower := flag.Bool("power-monitor", false, "restore and supervise U30 automatic charging")
 	monitorUpdates := flag.Bool("update-monitor", false, "periodically check published plugin versions")
 	updateWorker := flag.String("update-worker", "", "internal detached upgrade worker")
 	runAgent := flag.Bool("run-agent", false, "supervise Agent with MU300 management policy")
@@ -108,6 +109,13 @@ func main() {
 		if installUpdate(*data, *updateWorker) != nil {
 			os.Exit(1)
 		}
+		return
+	}
+	if *monitorPower {
+		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+		defer cancel()
+		a := deviceAdmin{root: "/", data: *data, run: commandDevice}
+		a.monitorPower(ctx)
 		return
 	}
 	if *monitorUpdates {

@@ -3,6 +3,8 @@
 rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*
 /usr/lib/airsim/dashboard-setup --install
 /etc/init.d/airsim-device-settings enable
+/etc/init.d/u30-power-policy enable
+/etc/init.d/u30-power-policy restart
 /etc/init.d/airsim-update enable >/dev/null 2>&1
 (/etc/init.d/airsim-update restart >/dev/null 2>&1) &
 (/etc/init.d/rpcd restart >/dev/null 2>&1) &

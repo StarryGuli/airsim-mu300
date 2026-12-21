@@ -3,6 +3,15 @@ if wget -q -T 2 -O - http://127.0.0.1:7581/status 2>/dev/null | jsonfilter -e '@
 	echo 'Finish the AirSIM call before uninstalling.' >&2
 	exit 1
 fi
+if [ -x /etc/init.d/u30-power-policy ]; then
+ /etc/init.d/u30-power-policy stop >/dev/null 2>&1
+ /etc/init.d/u30-power-policy disable >/dev/null 2>&1
+ # Withdraw on uninstall only on the guarded driver. Keep user preferences.
+ charger=/sys/class/power_supply/bq2560x_charger/device
+ if [ -e "$charger/u30air_auto" ] && [ -w "$charger/u30air_3a" ]; then
+  echo 0 > "$charger/u30air_3a" || exit 1
+ fi
+fi
 if [ -x /usr/lib/airsim/dashboard-setup ]; then
  /usr/lib/airsim/dashboard-setup --remove
 fi

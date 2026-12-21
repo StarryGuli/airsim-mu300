@@ -28,6 +28,12 @@ type deviceRequest struct {
 	Enabled    bool   `json:"enabled,omitempty"`
 	Payload    string `json:"payload,omitempty"`
 	Token      string `json:"token,omitempty"`
+	Auto       *int   `json:"auto,omitempty"`
+	StopC      int    `json:"stop_c,omitempty"`
+	ResumeC    int    `json:"resume_c,omitempty"`
+	RetryS     int    `json:"retry_s,omitempty"`
+	Key        string `json:"key,omitempty"`
+	Value      string `json:"value,omitempty"`
 }
 type deviceRunner func(context.Context, string, []string, []byte) ([]byte, error)
 type deviceAdmin struct {
@@ -36,6 +42,8 @@ type deviceAdmin struct {
 	sleep      func(time.Duration)
 }
 
+var errProcessUnknown = errors.New("无法确认音频进程状态")
+
 func commandDevice(ctx context.Context, name string, args []string, input []byte) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdin = bytes.NewReader(input)
@@ -43,6 +51,12 @@ func commandDevice(ctx context.Context, name string, args []string, input []byte
 	cmd.Stdout = &output
 	// Native stderr can contain credentials or SMS. Never return or log it.
 	if err := cmd.Run(); err != nil {
+		if name == "pidof" {
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 || output.Len() != 0 {
+				return nil, errProcessUnknown
+			}
+		}
 		return nil, errors.New("设备命令未成功，请刷新状态确认；不会自动重试")
 	}
 	return output.Bytes(), nil
@@ -136,6 +150,8 @@ func (a *deviceAdmin) idle() error {
 	for _, process := range []string{"pcmhost", "aplay", "arecord", "mu300-hfp"} {
 		if _, err := a.call(2, "pidof", process); err == nil {
 			return errors.New("音频正在使用，请结束后操作")
+		} else if errors.Is(err, errProcessUnknown) {
+			return err
 		}
 	}
 	job, err := a.ubus("mu300dash", "sms_job", map[string]any{})
@@ -149,8 +165,8 @@ func (a *deviceAdmin) idle() error {
 }
 func truth(v any) bool { return v == true || v == float64(1) || v == "1" || v == "true" }
 
-var deviceReadActions = map[string]bool{"power_3a": true, "pcm_gain": true, "maintenance_job": true, "selfcheck": true, "network": true, "flow_status": true, "bluetooth": true, "notifications": true, "sms_preview": true, "audio_catalog": true, "sms_list": true}
-var deviceWriteActions = map[string]bool{"power_3a_set": true, "pcm_gain_save": true, "backup_export": true, "wifi_scan": true, "network_mode": true, "wifi_connect": true, "wifi_forget": true, "wifi_admin": true, "flow_fix": true, "flow_restore": true, "bt_power": true, "bt_scan": true, "bt_pair": true, "bt_connect": true, "bt_disconnect": true, "bt_remove": true, "backup_restore": true, "selfcheck_fix": true, "notifications_save": true, "sms_mark_all": true, "sms_clear": true, "audio_install": true}
+var deviceReadActions = map[string]bool{"power_3a": true, "power_policy": true, "u30_led": true, "pcm_gain": true, "maintenance_job": true, "selfcheck": true, "network": true, "flow_status": true, "bluetooth": true, "notifications": true, "sms_preview": true, "audio_catalog": true, "sms_list": true}
+var deviceWriteActions = map[string]bool{"power_3a_set": true, "power_policy_set": true, "u30_led_set": true, "pcm_gain_save": true, "backup_export": true, "wifi_scan": true, "network_mode": true, "wifi_connect": true, "wifi_forget": true, "wifi_admin": true, "flow_fix": true, "flow_restore": true, "bt_power": true, "bt_scan": true, "bt_pair": true, "bt_connect": true, "bt_disconnect": true, "bt_remove": true, "backup_restore": true, "selfcheck_fix": true, "notifications_save": true, "sms_mark_all": true, "sms_clear": true, "audio_install": true}
 
 func deviceManagement(mode, data string) any {
 	var input deviceRequest
@@ -165,7 +181,7 @@ func deviceManagement(mode, data string) any {
 	a := &deviceAdmin{root: "/", data: data, run: commandDevice, sleep: time.Sleep}
 	// Charging uses its own guarded sysfs path. Only disruptive maintenance
 	// needs the service stopped and exclusive ownership of management.lock.
-	exclusive := (mode == "device-write" && input.Action != "power_3a_set") || input.Action == "backup_export"
+	exclusive := (mode == "device-write" && input.Action != "power_3a_set" && input.Action != "power_policy_set" && input.Action != "u30_led_set") || input.Action == "backup_export"
 	if exclusive {
 		lock, err := managementLock(data, true)
 		if err != nil {
@@ -203,6 +219,14 @@ func (a *deviceAdmin) dispatch(r deviceRequest) (map[string]any, error) {
 		return a.powerStatus(), nil
 	case "power_3a_set":
 		return a.setPower(r)
+	case "power_policy":
+		return a.powerPolicy(), nil
+	case "power_policy_set":
+		return a.setPowerPolicy(r)
+	case "u30_led":
+		return a.u30LED()
+	case "u30_led_set":
+		return a.setU30LED(r)
 	case "pcm_gain":
 		return a.pcmGainStatus()
 	case "pcm_gain_save":
